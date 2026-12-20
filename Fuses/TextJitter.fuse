@@ -2,8 +2,8 @@
 	Text Jitter v1.1  -  Text Modifier Fuse with Auto Bake (and a manual "Bake Changes" button)
 	by vizion1y  -  coded with Claude
 
-	Setup: Text+ <- Character Level Styling <- this modifier on the CLS "Text" field.
-	With Auto Bake on (default) every change is baked into the CLS right away; switch it off to bake by hand.
+	Setup: right-click the Text field of a Text+ (or Text 3D, or another text modifier) -> Modify With -> Text Jitter.
+	With Auto Bake on (default) every change is baked right away; switch it off to bake by hand.
 ]]
 
 FuRegisterClass("TextJitter", CT_Modifier, {
