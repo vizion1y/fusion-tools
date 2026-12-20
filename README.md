@@ -1,6 +1,6 @@
 # Fusion Tools by vizion1y
 
-Fuses, scripts and node defaults for Fusion in DaVinci Resolve.
+Fuses, scripts and node defaults for Fusion.
 
 Copy the files into the matching folder in
 `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\` and restart Resolve.
