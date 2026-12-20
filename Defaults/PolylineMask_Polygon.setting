@@ -1,0 +1,21 @@
+{
+	Tools = ordered() {
+		Polygon = PolylineMask {
+			CtrlWZoom = false,
+			Inputs = {
+			},
+			UserControls = ordered() {
+				RecenterPolygon = {
+					LINKS_Name = "Recenter",
+					LINKID_DataType = "Number",
+					INPID_InputControl = "ButtonControl",
+					INP_External = false,
+					INP_Passive = true,
+					ICS_ControlPage = "Controls",
+					BTNCS_Execute = [==[local f, e = loadfile(comp:MapPath("Scripts:/Comp/Recenter Polygon.lua")) if f then f(tool) else print("[Recenter] Script not found: " .. tostring(e)) end]==],
+				},
+			},
+			ViewInfo = OperatorInfo { Pos = { 0, 0 } },
+		}
+	}
+}

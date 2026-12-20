@@ -1,0 +1,35 @@
+FuRegisterClass("SubframeTimeStretcher", CT_Tool, {
+    REGS_Name          = "Subframe Time Stretcher",
+    REGS_Category      = "Time",
+    REGS_OpIconString  = "STS",
+    REGS_OpDescription = "Time Stretcher that requests fractional source times",
+    REG_NoMotionBlurCtrls = true,
+    REG_NoBlendCtrls      = true,
+    REG_TimeVariant       = true,
+})
+
+function Create()
+    InSourceTime = self:AddInput("Source Time", "SourceTime", {
+        LINKID_DataType = "Number",
+        INPID_InputControl = "ScrewControl",
+        INP_MinScale = 0,
+        INP_MaxScale = 1000,
+        INP_Default = 0.0,
+    })
+
+    InImage = self:AddInput("Input", "Input", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+
+    OutImage = self:AddOutput("Output", "Output", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+end
+
+function Process(req)
+    local src = InSourceTime:GetValue(req).Value  -- fractional, not rounded
+    local img = InImage:GetSource(src, req:GetFlags())
+    OutImage:Set(req, img:Copy())
+end

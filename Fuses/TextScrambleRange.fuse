@@ -1,0 +1,270 @@
+--[[
+	Text Scramble Range  -  Fusion Text Modifier Fuse
+	Scrambles the characters of a text inside a selectable range.
+
+	Controls
+	  Text            source text (gets the current value when applied as modifier)
+	  Range Start/End which part of the text is affected (0..1 of the character count)
+	  Invert Range    scramble everything OUTSIDE the range instead
+	  Amount          probability that a character inside the range gets scrambled
+	  Character Set   pool of random characters (incl. Custom)
+	  Keep Spaces     spaces / line breaks stay untouched
+	  Keep Punctuation  . , ! ? etc. stay untouched
+	  Match Case      random letter follows case of the original letter
+	  Animate         re-roll the scramble over time
+	  Hold Frames     how many frames each random state is held
+	  Seed            change for a different random pattern
+]]
+
+FuRegisterClass("TextScrambleRange", CT_Modifier, {
+	REGS_Category        = "Fuses\\Text",
+	REGS_OpIconString    = "TSR",
+	REGS_OpDescription   = "Text Scramble (Range)",
+	REGS_Name            = "Text Scramble Range",
+	REG_TimeVariant      = true,
+	REGID_DataType       = "Text",
+	REGID_InputDataType  = "Text",
+	REG_NoPreCalcProcess = true,
+	REG_Version          = 100,
+})
+
+local CHARSETS = {
+	[0] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+	[1] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	[2] = "abcdefghijklmnopqrstuvwxyz",
+	[3] = "0123456789",
+	[4] = "!@#$%&*+-=?<>/\\|[]{}~^",
+	[5] = "01",
+	[6] = "0123456789ABCDEF",
+}
+local CUSTOM_INDEX = 7
+
+function Create()
+	InText = self:AddInput("Text", "Text", {
+		LINKID_DataType     = "Text",
+		INPID_InputControl  = "TextEditControl",
+		TEC_Lines           = 3,
+		LINK_Main           = 1,
+	})
+
+	InStart = self:AddInput("Range Start", "Start", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "RangeControl",
+		IC_ControlGroup     = 1,
+		IC_ControlID        = 0,
+		LINKS_Name          = "Range",
+		INP_MinAllowed      = 0.0,
+		INP_MaxAllowed      = 1.0,
+		INP_Default         = 0.0,
+	})
+
+	InEnd = self:AddInput("Range End", "End", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "RangeControl",
+		IC_ControlGroup     = 1,
+		IC_ControlID        = 1,
+		INP_MinAllowed      = 0.0,
+		INP_MaxAllowed      = 1.0,
+		INP_Default         = 1.0,
+	})
+
+	InInvert = self:AddInput("Invert Range", "InvertRange", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "CheckboxControl",
+		INP_Integer         = true,
+		INP_Default         = 0,
+	})
+
+	InAmount = self:AddInput("Amount", "Amount", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "SliderControl",
+		INP_MinAllowed      = 0.0,
+		INP_MaxAllowed      = 1.0,
+		INP_Default         = 1.0,
+	})
+
+	InCharset = self:AddInput("Character Set", "CharacterSet", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "ComboControl",
+		INP_Integer         = true,
+		INP_Default         = 0,
+		{ CCS_AddString = "Letters + Digits" },
+		{ CCS_AddString = "Uppercase" },
+		{ CCS_AddString = "Lowercase" },
+		{ CCS_AddString = "Digits" },
+		{ CCS_AddString = "Symbols" },
+		{ CCS_AddString = "Binary" },
+		{ CCS_AddString = "Hex" },
+		{ CCS_AddString = "Custom" },
+		INP_DoNotifyChanged = true,
+	})
+
+	InCustom = self:AddInput("Custom Characters", "CustomCharacters", {
+		LINKID_DataType     = "Text",
+		INPID_InputControl  = "TextEditControl",
+		TEC_Lines           = 1,
+		IC_Visible          = false,
+	})
+
+	InKeepSpaces = self:AddInput("Keep Spaces", "KeepSpaces", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "CheckboxControl",
+		INP_Integer         = true,
+		INP_Default         = 1,
+	})
+
+	InKeepPunct = self:AddInput("Keep Punctuation", "KeepPunctuation", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "CheckboxControl",
+		INP_Integer         = true,
+		INP_Default         = 0,
+	})
+
+	InMatchCase = self:AddInput("Match Case", "MatchCase", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "CheckboxControl",
+		INP_Integer         = true,
+		INP_Default         = 0,
+	})
+
+	InAnimate = self:AddInput("Animate", "Animate", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "CheckboxControl",
+		INP_Integer         = true,
+		INP_Default         = 1,
+		INP_DoNotifyChanged = true,
+	})
+
+	InHold = self:AddInput("Hold Frames", "HoldFrames", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "SliderControl",
+		INP_Integer         = true,
+		INP_MinAllowed      = 1,
+		INP_MinScale        = 1,
+		INP_MaxScale        = 30,
+		INP_Default         = 2,
+	})
+
+	InSeed = self:AddInput("Seed", "Seed", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "SliderControl",
+		INP_Integer         = true,
+		INP_MinScale        = 0,
+		INP_MaxScale        = 1000,
+		INP_Default         = 0,
+	})
+
+	OutText = self:AddOutput("Output", "Output", {
+		LINKID_DataType = "Text",
+		LINK_Main       = 1,
+	})
+end
+
+-- copies the existing text (e.g. from Text+) into the modifier when it is added
+function SetSource(out, param, time)
+	if out == OutText then
+		InText:SetSource(param:Copy(), time)
+	end
+end
+
+function NotifyChanged(inp, param, time)
+	if inp == nil or param == nil then return end
+	-- NotifyChanged also fires during Create(), before all inputs exist -> nil checks
+	if inp == InCharset and InCustom ~= nil then
+		InCustom:SetAttrs({ IC_Visible = (param.Value == CUSTOM_INDEX) })
+	elseif inp == InAnimate and InHold ~= nil then
+		InHold:SetAttrs({ IC_Visible = (param.Value == 1) })
+	end
+end
+
+-- split a string into UTF-8 characters (so umlauts etc. are not broken)
+local function utf8chars(s)
+	local t = {}
+	for ch in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+		t[#t + 1] = ch
+	end
+	return t
+end
+
+-- deterministic pseudo random 0..1 (stable for same inputs -> no flicker on re-render)
+local function hash(a, b, c)
+	local x = math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453
+	return x - math.floor(x)
+end
+
+local function isSpace(ch)
+	return ch == " " or ch == "\n" or ch == "\r" or ch == "\t"
+end
+
+local function isPunct(ch)
+	return #ch == 1 and ch:match("%p") ~= nil
+end
+
+function Process(req)
+	local src = InText:GetValue(req).Value or ""
+
+	local rStart  = InStart:GetValue(req).Value
+	local rEnd    = InEnd:GetValue(req).Value
+	local invert  = InInvert:GetValue(req).Value == 1
+	local amount  = InAmount:GetValue(req).Value
+	local setIdx  = InCharset:GetValue(req).Value
+	local keepSp  = InKeepSpaces:GetValue(req).Value == 1
+	local keepPu  = InKeepPunct:GetValue(req).Value == 1
+	local matchCs = InMatchCase:GetValue(req).Value == 1
+	local animate = InAnimate:GetValue(req).Value == 1
+	local hold    = math.max(1, InHold:GetValue(req).Value)
+	local seed    = InSeed:GetValue(req).Value
+
+	if rStart > rEnd then rStart, rEnd = rEnd, rStart end
+
+	-- character pool
+	local poolStr
+	if setIdx == CUSTOM_INDEX then
+		poolStr = InCustom:GetValue(req).Value or ""
+		if poolStr == "" then poolStr = "#%&@$" end
+	else
+		poolStr = CHARSETS[setIdx] or CHARSETS[0]
+	end
+	local pool = utf8chars(poolStr)
+	local poolN = #pool
+
+	local chars = utf8chars(src)
+	local n = #chars
+
+	if n == 0 or poolN == 0 then
+		OutText:Set(req, Text(src))
+		return
+	end
+
+	local step = 0
+	if animate then
+		step = math.floor(req.Time / hold)
+	end
+
+	local out = {}
+	for i = 1, n do
+		local ch = chars[i]
+		local pos = (i - 0.5) / n
+		local inRange = (pos >= rStart and pos <= rEnd)
+		if invert then inRange = not inRange end
+
+		local skip = (keepSp and isSpace(ch)) or (keepPu and isPunct(ch))
+
+		if inRange and not skip and hash(i, seed + 0.123, step) < amount then
+			local r = hash(i + 0.5, seed, step + 0.77)
+			local newCh = pool[math.floor(r * poolN) + 1] or pool[poolN]
+			if matchCs and #ch == 1 and #newCh == 1 then
+				if ch:match("%u") then
+					newCh = newCh:upper()
+				elseif ch:match("%l") then
+					newCh = newCh:lower()
+				end
+			end
+			out[i] = newCh
+		else
+			out[i] = ch
+		end
+	end
+
+	OutText:Set(req, Text(table.concat(out)))
+end

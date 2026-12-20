@@ -1,0 +1,33 @@
+FuRegisterClass("TimeSpeedModifier", CT_Modifier, {
+    REGS_Name            = "TimeSpeedModifier",
+    REGS_Category        = "Modifiers",
+    REGS_OpIconString    = "TSM",
+    REG_TimeVariant      = true,
+    REGID_DataType       = "Number",
+    REGID_InputDataType  = "Number",
+})
+
+function Create()
+    InSpeed = self:AddInput("Speed", "Speed", {
+        LINKID_DataType    = "Number",
+        INPID_InputControl = "ScrewControl",
+        INP_Default        = 1,
+        INP_MaxScale       = 5,
+    })
+
+    OutValue = self:AddOutput("Value", "Value", {
+        LINKID_DataType = "Number",
+        LINK_Main       = 1,
+    })
+end
+
+function Process(req)
+    local gs = self.Comp.GlobalStart
+    local f  = gs
+
+    for i = gs, req.Time - 1 do
+        f = f + InSpeed:GetSource(i, REQF_SecondaryTime).Value
+    end
+
+    OutValue:Set(req, Number(f))
+end

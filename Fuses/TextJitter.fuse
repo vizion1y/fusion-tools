@@ -1,0 +1,2656 @@
+--[[
+	Text Jitter v1.1  -  Text Modifier Fuse with Auto Bake (and a manual "Bake Changes" button)
+	by vizion1y  -  coded with Claude
+
+	Setup: Text+ <- Character Level Styling <- this modifier on the CLS "Text" field.
+	With Auto Bake on (default) every change is baked into the CLS right away; switch it off to bake by hand.
+]]
+
+FuRegisterClass("TextJitter", CT_Modifier, {
+	REGS_Category        = "Fuses",
+	REGS_OpIconString    = "TJ",
+	REGS_OpDescription   = "Text Jitter (bakes into Character Level Styling)",
+	REGS_Name            = "Text Jitter",
+	REG_TimeVariant      = true,
+	REGID_DataType       = "Text",
+	REGID_InputDataType  = "Text",
+	REG_NoPreCalcProcess = true,
+	REG_Version          = 400,
+})
+
+local DEFS = [==[
+return {
+	TR_LEVELS = {
+		{ key = "C", name = "Characters", base = 1300, mode = 0, tp = "Character" },
+		{ key = "W", name = "Words",      base = 1200, mode = 1, tp = "Word" },
+		{ key = "L", name = "Lines",      base = 1100, mode = 2, tp = "Line" },
+	},
+	TR_GROUPS = { "Transform", "Rotation", "Pivot", "Shear", "Size" },
+	TR_CH = {
+		{ sfx = 0,  key = "Spacing", ctl = "Spacing", name = "Spacing", grp = "Transform", def = 1, lo = 0,    hi = 4,   jhi = 0.5 },
+		{ sfx = 50, key = "OffsetX", ctl = "Offset", axis = 1, name = "Offset X", grp = "Transform", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ sfx = 51, key = "OffsetY", ctl = "Offset", axis = 2, name = "Offset Y", grp = "Transform", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ sfx = 52, key = "OffsetZ", ctl = "OffsetZ", name = "Offset Z", grp = "Transform", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ sfx = 20, key = "AngleX",  ctl = "AngleX",  name = "X", grp = "Rotation", screw = true, def = 0, lo = 0, hi = 360, jhi = 45 },
+		{ sfx = 21, key = "AngleY",  ctl = "AngleY",  name = "Y", grp = "Rotation", screw = true, def = 0, lo = 0, hi = 360, jhi = 45 },
+		{ sfx = 22, key = "AngleZ",  ctl = "AngleZ",  name = "Z", grp = "Rotation", screw = true, def = 0, lo = 0, hi = 360, jhi = 45 },
+		{ sfx = 10, key = "PivotX",  ctl = "Pivot", axis = 1, name = "Pivot X", grp = "Pivot", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ sfx = 11, key = "PivotY",  ctl = "Pivot", axis = 2, name = "Pivot Y", grp = "Pivot", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ sfx = 12, key = "PivotZ",  ctl = "PivotZ", name = "Pivot Z", grp = "Pivot", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ sfx = 30, key = "ShearX",  ctl = "ShearX", name = "X", grp = "Shear", def = 0, lo = -1, hi = 1, jhi = 0.5 },
+		{ sfx = 31, key = "ShearY",  ctl = "ShearY", name = "Y", grp = "Shear", def = 0, lo = -1, hi = 1, jhi = 0.5 },
+		{ sfx = 40, key = "SizeX",   ctl = "SizeX",  name = "X", grp = "Size", def = 1, lo = 0, hi = 5, jhi = 0.5 },
+		{ sfx = 41, key = "SizeY",   ctl = "SizeY",  name = "Y", grp = "Size", def = 1, lo = 0, hi = 5, jhi = 0.5, pair = "SizeX" },
+	},
+	ST_GROUPS = { "Properties", "Color", "Softness", "Position", "Rotation", "Pivot", "Shear", "Size" },
+	ST_CH = {
+		{ id = 2600, key = "Opacity",   ctl = "Opacity",   name = "Opacity",        grp = "Properties", def = 1, lo = 0, hi = 1, jhi = 0.5, min = 0, max = 1 },
+		{ id = 2100, key = "Blending",  ctl = "Blending",  tp = "Overlap",        name = "Blending",   grp = "Properties", def = 2, discrete = true,
+		  combo = { "Solid", "Transparent", "Composite" } },
+		{ id = 2010, key = "Appearance", ctl = "Appearance", tp = "ElementShape", name = "Appearance", grp = "Properties", def = 0, discrete = true,
+		  combo = { "Text Fill", "Text Outline", "Border Fill", "Border Outline" }, glyphs = { "A", "𝔸", "■", "□" } },
+		{ id = 2300, key = "BorderLevel", ctl = "BorderLevel", tp = "Level", name = "Level", grp = "Properties", def = 3, discrete = true, show = "border",
+		  combo = { "Text", "Line", "Word", "Character" } },
+		{ id = 2301, key = "ExtendH", ctl = "ExtendH", tp = "ExtendHorizontal", name = "Extend Horizontal", grp = "Properties", def = 0, lo = -0.5, hi = 2, jhi = 0.1, show = "border" },
+		{ id = 2302, key = "ExtendV", ctl = "ExtendV", tp = "ExtendVertical",   name = "Extend Vertical",   grp = "Properties", def = 0, lo = -0.5, hi = 2, jhi = 0.1, show = "border" },
+		{ id = 2303, key = "Round",   ctl = "Round",   tp = "Round",            name = "Round",             grp = "Properties", def = 0, lo = 0, hi = 1, jhi = 0.25, min = 0, show = "border" },
+		{ id = 2200, key = "Thickness", ctl = "Thickness", name = "Thickness",       grp = "Properties", def = 0.02, lo = 0, hi = 0.1, jhi = 0.05, min = 0, show = "outline" },
+		{ id = 2205, key = "AdaptPersp", ctl = "AdaptPersp", tp = "AdaptThicknessToPerspective", name = "Adapt to Perspective", grp = "Properties", def = 0, discrete = true, check = true, show = "outline" },
+		{ id = 2201, key = "OutsideOnly", ctl = "OutsideOnly", name = "Outside Only", grp = "Properties", def = 0, discrete = true, check = true, show = "outline" },
+		{ id = 2206, key = "CleanInter", ctl = "CleanInter", tp = "CleanIntersections", name = "Clean Intersections", grp = "Properties", def = 0, discrete = true, check = true, show = "outline" },
+		{ id = 2202, key = "JoinStyle", ctl = "JoinStyle", name = "Join Style",     grp = "Properties", def = 1, discrete = true, show = "outline",
+		  combo = { "Bevel", "Round", "Miter", "Miter Clip" } },
+		{ id = 2204, key = "MiterLimit", ctl = "MiterLimit", name = "Miter Limit",   grp = "Properties", def = 10, lo = 1, hi = 10, center = 4, jhi = 2, min = 0, show = "outline" },
+		{ id = 2203, key = "LineStyle", ctl = "LineStyle", name = "Line Style",     grp = "Properties", def = 0, discrete = true, show = "outline",
+		  combo = { "Solid", "Dash", "Dot", "Dash Dot", "Dash Dot Dot" } },
+		{ id = 2401, key = "Red",       ctl = "Red",       name = "Red",            grp = "Color", color = 0, def = 1, lo = 0, hi = 1, jhi = 0.5 },
+		{ id = 2402, key = "Green",     ctl = "Green",     name = "Green",          grp = "Color", color = 1, def = 1, lo = 0, hi = 1, jhi = 0.5 },
+		{ id = 2403, key = "Blue",      ctl = "Blue",      name = "Blue",           grp = "Color", color = 2, def = 1, lo = 0, hi = 1, jhi = 0.5 },
+		{ id = 2404, key = "Alpha",     ctl = "Alpha",     name = "Alpha",          grp = "Color", color = 3, def = 1, lo = 0, hi = 1, jhi = 0.5 },
+		{ id = 2500, key = "SoftX",     ctl = "SoftX",     tp = "SoftnessX", name = "Softness X",     grp = "Softness", def = 0, lo = 0, hi = 20, jhi = 5, min = 0 },
+		{ id = 2501, key = "SoftY",     ctl = "SoftY",     tp = "SoftnessY", name = "Softness Y",     grp = "Softness", def = 0, lo = 0, hi = 20, jhi = 5, min = 0 },
+		{ id = 2503, key = "SoftGlow",  ctl = "SoftGlow",  tp = "SoftnessGlow", name = "Softness Glow",  grp = "Softness", def = 0, lo = 0, hi = 1, jhi = 0.5, min = 0, max = 1 },
+		{ id = 2504, key = "SoftBlend", ctl = "SoftBlend", tp = "SoftnessBlend", name = "Softness Blend", grp = "Softness", def = 1, lo = 0, hi = 1, jhi = 0.5, min = 0, max = 1 },
+		{ id = 2710, key = "OffsetX",   ctl = "Offset", axis = 1, name = "Offset X", grp = "Position", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ id = 2711, key = "OffsetY",   ctl = "Offset", axis = 2, name = "Offset Y", grp = "Position", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ id = 2712, key = "OffsetZ",   ctl = "OffsetZ",   name = "Offset Z",       grp = "Position", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ id = 2730, key = "AngleX",    ctl = "AngleX",    name = "Angle X",        grp = "Rotation", screw = true, def = 0, lo = 0, hi = 360, jhi = 45 },
+		{ id = 2731, key = "AngleY",    ctl = "AngleY",    name = "Angle Y",        grp = "Rotation", screw = true, def = 0, lo = 0, hi = 360, jhi = 45 },
+		{ id = 2732, key = "AngleZ",    ctl = "AngleZ",    name = "Angle Z",        grp = "Rotation", screw = true, def = 0, lo = 0, hi = 360, jhi = 45 },
+		{ id = 2720, key = "PivotX",    ctl = "Pivot", axis = 1, name = "Pivot X", grp = "Pivot", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ id = 2721, key = "PivotY",    ctl = "Pivot", axis = 2, name = "Pivot Y", grp = "Pivot", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ id = 2722, key = "PivotZ",    ctl = "PivotZ",    name = "Pivot Z",        grp = "Pivot", def = 0, lo = -0.5, hi = 0.5, jhi = 0.1 },
+		{ id = 2740, key = "ShearX",    ctl = "ShearX",    name = "Shear X",        grp = "Shear", def = 0, lo = -1, hi = 1, jhi = 0.5 },
+		{ id = 2741, key = "ShearY",    ctl = "ShearY",    name = "Shear Y",        grp = "Shear", def = 0, lo = -1, hi = 1, jhi = 0.5 },
+		{ id = 2750, key = "SizeX",     ctl = "SizeX",     name = "Size X",         grp = "Size", def = 1, lo = 0, hi = 5, jhi = 0.5 },
+		{ id = 2751, key = "SizeY",     ctl = "SizeY",     name = "Size Y",         grp = "Size", def = 1, lo = 0, hi = 5, jhi = 0.5, pair = "SizeX" },
+	},
+	TX_CH = {
+		{ id = 102,  key = "Size",    ctl = "Size",    name = "Size",     grp = "Text", def = 0.08, lo = 0, hi = 0.5, jhi = 0.05, min = 0 },
+		{ id = 1001, key = "VAnchor", ctl = "VAnchor", tp = "VerticalTopCenterBottom",   name = "V Anchor", grp = "Text", def = 0, lo = -1, hi = 1, jhi = 0.5 },
+		{ id = 1000, key = "HAnchor", ctl = "HAnchor", tp = "HorizontalLeftCenterRight", name = "H Anchor", grp = "Text", def = 0, lo = -1, hi = 1, jhi = 0.5 },
+		{ id = 106,  key = "Strikeout", ctl = "Strikeout", name = "Strikeout", grp = "Text", def = 0, discrete = true, check = true, emph = 0 },
+		{ id = 105,  key = "Underline", ctl = "Underline", name = "Underline", grp = "Text", def = 0, discrete = true, check = true, emph = 1 },
+	},
+	FONT = { { id = 100, ctl = "T_Font", tp = "Font" }, { id = 109, ctl = "T_Style", tp = "Style" } },
+	ELEMENTS = 8,
+}
+]==]
+
+local D = (loadstring or load)(DEFS)()
+
+-- value -> short comparable key; used by the bake script (snapshot) and the Fuse (live values)
+local VALKEY = [==[
+return function(v)
+	if type(v) == "number" then return string.format("%.6g", v) end
+	if type(v) == "string" then
+		local h = 5381
+		for i = 1, #v do h = (h * 33 + v:byte(i)) % 4294967296 end
+		return "s" .. #v .. ":" .. h
+	end
+	if type(v) == "table" then
+		local x, y = v[1] or v.X, v[2] or v.Y
+		if type(x) == "number" and type(y) == "number" then return string.format("%.6g,%.6g", x, y) end
+	end
+	return "?"
+end
+]==]
+
+local SCRIPT_COMMON = [==[
+local me = tool
+local DEBUG = false   -- true: print progress and every failed step to the console
+local function dbg(...) if DEBUG then print(...) end end
+local function warn(msg) print("Text Jitter: " .. msg) end
+local function try(label, fn)
+	local ok, err = pcall(fn)
+	if not ok then dbg("[fail] " .. label .. ": " .. tostring(err)) end
+	return ok, err
+end
+local USE_INHERIT = true    -- read the Text+ values the CLS inherits (set false to disable)
+
+local cls = nil
+for _, o in pairs(me:GetOutputList()) do
+	local ins = o:GetConnectedInputs()
+	if ins then
+		for _, inp in pairs(ins) do
+			local tl = inp:GetTool()
+			if tl and tl.ID == "StyledTextCLS" then cls = tl; break end
+		end
+	end
+	if cls then break end
+end
+
+-- fold every page of a managed CLS ("DoNotEdit...") away; returns the (rebuilt) tool
+local function hideCLS(c)
+	-- fold every page of the managed CLS away: one hidden, closed label in front of each page's
+	-- first control covers the whole page (Fusion keeps the tabs, but they stay empty)
+	local okH, errH = pcall(function()
+		local list = c:GetInputList()
+		local idx = {}
+		for k in pairs(list) do idx[#idx + 1] = k end
+		table.sort(idx)
+		local first, count, loose, second = {}, {}, {}, {}
+		for _, k in ipairs(idx) do
+			local a = list[k]:GetAttrs()
+			local pg = a.INPS_ICS_ControlPage
+			if pg and a.INPS_ID then
+				if not first[pg] then first[pg] = a.INPS_ID
+				elseif not second[pg] then second[pg] = a.INPS_ID end
+				count[pg] = (count[pg] or 0) + 1
+			elseif a.INPS_ID and a.INPID_InputControl == "LabelControl" then
+				loose[#loose + 1] = a   -- labels above the tabs ("Select Text in View for Style Options")
+			end
+		end
+		local uc = {}
+		-- the CLS shows those labels itself, so IC_Visible alone does not stick: move them onto a page
+		-- (Text if present) behind its first control, inside the part the hidden label folds away.
+		-- (The hidden label itself must sit before a built-in control, or Fusion places it elsewhere.)
+		local hostPg = first["Text"] and "Text" or next(first)
+		if hostPg then
+			local anchor = second[hostPg] or first[hostPg]
+			for _, a in ipairs(loose) do
+				uc[a.INPS_ID] = {
+					LINKS_Name         = a.INPS_Name,
+					LINKID_DataType    = a.INPS_DataType,
+					INPID_InputControl = "LabelControl",
+					ICS_ControlPage    = hostPg,
+					LINKID_AddBeforeID = anchor,
+					IC_Visible         = false,
+					INP_External       = false,
+				}
+				count[hostPg] = count[hostPg] + 1
+			end
+		end
+		for pg, id in pairs(first) do
+			uc["HideAll_" .. pg] = {
+				LINKS_Name          = pg,
+				LINKID_DataType     = "Number",
+				INPID_InputControl  = "LabelControl",
+				ICS_ControlPage     = pg,
+				LINKID_AddBeforeID  = id,
+				LBLC_DropDownButton = true,
+				LBLC_NumInputs      = count[pg],
+				INP_Default         = 0,
+				IC_Visible          = false,
+				INP_External        = false,
+			}
+		end
+		c.UserControls = uc
+		c = c:Refresh() or c          -- Refresh rebuilds the tool and returns the new object
+	end)
+	if not okH then warn("could not hide the styling controls: " .. tostring(errH)) end
+	return c
+end
+
+-- applied straight to a text field (Text+, Text 3D, another text modifier, ...): put a Character Level
+-- Styling in between. Works for any target, since modifiers can be stacked.
+if not cls then
+	local txpIn, txpInId = nil, nil
+	pcall(function()
+		for _, o in pairs(me:GetOutputList()) do
+			for _, inp in pairs(o:GetConnectedInputs() or {}) do
+				local tl = inp:GetTool()
+				local a = inp:GetAttrs()
+				if not txpIn and tl and a and a.INPS_ID then txpIn, txpInId = tl, a.INPS_ID end
+			end
+		end
+	end)
+	if txpIn then
+		local ok, err = pcall(function()
+			comp:StartUndo("Text Jitter: add Character Level Styling")
+			local c = comp:AddTool("StyledTextCLS")
+			if not c then error("AddTool returned nothing") end
+			-- managed by Text Jitter: a neutral name that tells users not to style this CLS by hand
+			-- (deliberately without "Text Jitter", so nobody mistakes it for the modifier to use)
+			pcall(function()
+				local nm, k = "DoNotEdit", 1
+				while k <= 50 and comp:FindTool(nm) do k = k + 1; nm = "DoNotEdit_" .. k end
+				c:SetAttrs({ TOOLS_Name = nm })
+			end)
+			-- order matters: first give this modifier its new output (CLS Text), only then take the Text+
+			-- over. A modifier left without any connection is deleted by Fusion (with its text).
+			c:ConnectInput("Text", me)
+			local okT, conT = pcall(function() return c.Text:GetConnectedOutput() end)
+			if okT and not conT then
+				pcall(function() c:Delete() end)
+				error("the CLS Text field did not take the connection")
+			end
+			txpIn:ConnectInput(txpInId, c)
+			local okS, conS = pcall(function() return txpIn[txpInId]:GetConnectedOutput():GetTool().Name end)
+			if okS and conS ~= c.Name then
+				pcall(function() txpIn[txpInId]:ConnectTo(c.StyledText) end)
+			end
+			c = hideCLS(c)
+			cls = c
+			comp:EndUndo(true)
+		end)
+		if not ok then
+			pcall(function() comp:EndUndo(false) end)
+			warn("could not add the Character Level Styling: " .. tostring(err))
+		end
+	end
+end
+
+-- a managed CLS (named "DoNotEdit...", e.g. from an example scene) whose controls are not folded away yet
+if cls and type(cls.Name) == "string" and cls.Name:match("^DoNotEdit") then
+	local hidden = false
+	pcall(function()
+		for _, inp in pairs(cls:GetInputList()) do
+			local id = inp:GetAttrs().INPS_ID
+			if type(id) == "string" and id:match("^HideAll_") then hidden = true; break end
+		end
+	end)
+	if not hidden then cls = hideCLS(cls) end
+end
+
+-- the text node the styling ends up in (other modifiers may sit in between): its values are the base the
+-- jitter builds on. Text 3D and sText use the same input names as Text+ (Text 3D: Size defaults to 1, not 0.08).
+local TEXT_NODES = { TextPlus = true, Text3D = true, sText = true }
+local txp = nil
+if cls then
+	local seen, frontier = {}, { cls }
+	for _ = 1, 6 do
+		local nextF = {}
+		for _, t in ipairs(frontier) do
+			pcall(function()
+				for _, o in pairs(t:GetOutputList()) do
+					for _, inp in pairs(o:GetConnectedInputs() or {}) do
+						local tl = inp:GetTool()
+						if tl and not seen[tl.Name] then
+							seen[tl.Name] = true
+							if TEXT_NODES[tl.ID] and not txp then txp = tl end
+							nextF[#nextF + 1] = tl
+						end
+					end
+				end
+			end)
+		end
+		if txp or #nextF == 0 then break end
+		frontier = nextF
+	end
+end
+
+local function lutConnected()
+	local ok, conn = pcall(function() return me.InterpLUT:GetConnectedOutput() end)
+	if ok and conn then return conn:GetTool() end
+	return nil
+end
+
+local DEFAULT_CURVE = "[0] = { 0, RH = { 0.333333333333333, 0.333333333333333 }, Flags = { Linear = true } }, "
+	.. "[1] = { 1, LH = { 0.666666666666667, 0.666666666666667 }, Flags = { Linear = true } }"
+
+local function ensureLUT()
+	if lutConnected() then return true end
+	local pts = me:GetInput("CurveData", comp.CurrentTime)
+	if type(pts) ~= "string" or pts == "" then pts = DEFAULT_CURVE end
+	local name = me.Name .. "_EasingCurve_" .. tostring(os.time())
+	local snippet = "{ Tools = ordered() { " .. name .. " = LUTBezier { KeyColorSplines = { [0] = { "
+		.. pts .. " } }, SplineColor = { Red = 255, Green = 255, Blue = 255 } } } }"
+	local st = bmd.readstring(snippet)
+	if not st then dbg("Easing curve: snippet error"); return false end
+	comp:Lock()
+	try("comp:Paste(st)", function() comp:Paste(st) end)
+	comp:Unlock()
+	local lut = comp:FindTool(name)
+	if not lut then dbg("Easing curve: created curve not found"); return false end
+	try("me:ConnectInput('InterpLUT', lut)", function() me:ConnectInput("InterpLUT", lut) end)
+	local ok = lutConnected() ~= nil
+	dbg("Easing curve connected: " .. tostring(ok))
+	return ok
+end
+
+local function readLUTSpline()
+	local spl = nil
+	pcall(function()
+		local st = me:SaveSettings()
+		local mine = st.Tools[me.Name]
+		if not mine then
+			for _, v in pairs(st.Tools) do
+				if type(v) == "table" and v.Inputs and v.Inputs.InterpLUT then mine = v end
+			end
+		end
+		local src = mine and mine.Inputs and mine.Inputs.InterpLUT and mine.Inputs.InterpLUT.SourceOp
+		local lt = src and st.Tools[src]
+		spl = lt and lt.KeyColorSplines and lt.KeyColorSplines[0]
+	end)
+	return spl
+end
+
+local function stashLUT()
+	local lut = lutConnected()
+	if not lut then return end
+	local spl = readLUTSpline()
+	if spl then
+		local parts = {}
+		local xs = {}
+		for x in pairs(spl) do if type(x) == "number" then xs[#xs + 1] = x end end
+		table.sort(xs)
+		for _, x in ipairs(xs) do
+			local k = spl[x]
+			local function hnd(h)
+				if type(h) ~= "table" then return nil end
+				local hx = h[1] or h.X or h.x
+				local hy = h[2] or h.Y or h.y
+				if hx == nil or hy == nil then return nil end
+				return string.format("{ %.10g, %.10g }", hx, hy)
+			end
+			local p = string.format("[%.10g] = { %.10g", x, k[1] or 0)
+			local lh, rh = hnd(k.LH), hnd(k.RH)
+			if lh then p = p .. ", LH = " .. lh end
+			if rh then p = p .. ", RH = " .. rh end
+			if type(k.Flags) == "table" then
+				local fl = {}
+				for fk, fv in pairs(k.Flags) do
+					if fv == true then fl[#fl + 1] = tostring(fk) .. " = true" end
+				end
+				if #fl > 0 then p = p .. ", Flags = { " .. table.concat(fl, ", ") .. " }" end
+			end
+			parts[#parts + 1] = p .. " }"
+		end
+		me:SetInput("CurveData", table.concat(parts, ", "))
+		dbg("stored curve: " .. table.concat(parts, ", "))
+	end
+	try("me:ConnectInput('InterpLUT', nil)", function() me:ConnectInput("InterpLUT", nil) end)
+	try("lut:Delete()", function() lut:Delete() end)
+	dbg("Easing curve stored and removed (not using Manual Curve)")
+end
+
+local spanCache = {}
+local function getSpans(s, mode)
+	local ck = mode .. "\0" .. s
+	local hit = spanCache[ck]
+	if hit then return hit end
+	local res = (function()
+	local chars = {}
+	for ch in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do chars[#chars + 1] = ch end
+	local spans = {}
+	if mode == 0 then
+		for i = 1, #chars do spans[i] = { a = i - 1, b = i - 1 } end
+	elseif mode == 1 then
+		local st = nil
+		for i, ch in ipairs(chars) do
+			local ws = ch:match("^%s$") ~= nil
+			if not ws and not st then st = i - 1 end
+			if ws and st then spans[#spans + 1] = { a = st, b = i - 2 }; st = nil end
+		end
+		if st then spans[#spans + 1] = { a = st, b = #chars - 1 } end
+	else
+		local st = 0
+		for i, ch in ipairs(chars) do
+			if ch == "\n" then
+				if i - 1 > st then spans[#spans + 1] = { a = st, b = i - 2 } end
+				st = i
+			end
+		end
+		if #chars > st then spans[#spans + 1] = { a = st, b = #chars - 1 } end
+	end
+	return spans
+end)()
+	spanCache[ck] = res
+	return res
+end
+
+local groupCache = {}
+local function groupOf(s, mode)
+	local ck = mode .. "\0" .. s
+	local hit = groupCache[ck]
+	if hit then return hit end
+	local g = {}
+	for k, sp in ipairs(getSpans(s, mode)) do
+		for i = sp.a, sp.b do g[i] = k - 1 end
+	end
+	groupCache[ck] = g
+	return g
+end
+
+local countCache = {}
+local function countElements(s, mode)
+	local ck = mode .. "\0" .. s
+	if countCache[ck] then return countCache[ck] end
+	local n = 0
+	if mode == 0 then
+		for _ in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do n = n + 1 end
+	elseif mode == 1 then
+		for _ in s:gmatch("%S+") do n = n + 1 end
+	else
+		if s == "" then return 0 end
+		local _, nl = s:gsub("\n", "")
+		n = nl + 1
+	end
+	countCache[ck] = n
+	return n
+end
+
+local MAP = {}
+for _, L in ipairs(D.TR_LEVELS) do
+	for _, ch in ipairs(D.TR_CH) do
+		MAP[(L.base + ch.sfx) .. "#0"] = { ctl = L.key .. "_" .. ch.ctl, axis = ch.axis, def = ch.def, mode = 0 }
+	end
+end
+for e = 1, D.ELEMENTS do
+	for _, ch in ipairs(D.ST_CH) do
+		MAP[ch.id .. "#" .. (e - 1)] = { ctl = "E" .. e .. "_" .. ch.ctl, axis = ch.axis, def = ch.def, mode = 0 }
+	end
+	MAP["2000#" .. (e - 1)] = { ctl = "E" .. e .. "_Enabled", def = (e == 1) and 1 or 0, mode = 0, enabled = true }
+end
+for _, ch in ipairs(D.TX_CH) do
+	MAP[ch.id .. "#0"] = { ctl = "T_" .. ch.ctl, def = ch.def, mode = 0 }
+end
+
+local function readInherited()
+	local INH = {}
+	if not USE_INHERIT or not txp then return INH end
+	local now = comp.CurrentTime
+	local function get(id, axis)
+		local ok, v = pcall(function() return txp:GetInput(id, now) end)
+		if not ok or v == nil then return nil end
+		if axis then
+			if type(v) ~= "table" then return nil end
+			v = v[axis] or (axis == 1 and v.X) or (axis == 2 and v.Y)
+		end
+		if type(v) ~= "number" then return nil end
+		return v
+	end
+	for _, L in ipairs(D.TR_LEVELS) do
+		for _, ch in ipairs(D.TR_CH) do
+			local v = get(L.tp .. ch.ctl, ch.axis)
+			if v then INH[(L.base + ch.sfx) .. "#0"] = v end
+		end
+	end
+	for e = 1, D.ELEMENTS do
+		for _, ch in ipairs(D.ST_CH) do
+			local v = get((ch.tp or ch.ctl) .. e, ch.axis)
+			if v then INH[ch.id .. "#" .. (e - 1)] = v end
+		end
+		local en = get("Enabled" .. e)
+		if en then INH["2000#" .. (e - 1)] = en end
+	end
+	for _, ch in ipairs(D.TX_CH) do
+		local v = get(ch.tp or ch.ctl)
+		if v then INH[ch.id .. "#0"] = v end
+	end
+	return INH
+end
+
+local function doImport()
+	if not cls then return false end
+	local now = comp.CurrentTime
+	local setNum, setPt = {}, {}
+	local INH = readInherited()
+	local inhList = {}
+	local nInh = 0
+	for k, v in pairs(INH) do
+		local m = MAP[k]
+		if m then
+			if m.axis then
+				setPt[m.ctl] = setPt[m.ctl] or {}
+				setPt[m.ctl][m.axis] = v
+			else
+				setNum[m.ctl] = v
+			end
+			inhList[#inhList + 1] = k .. "=" .. string.format("%.6f", v)
+			nInh = nInh + 1
+		end
+	end
+	if USE_INHERIT and not txp then dbg("no Text+ found -> using built-in defaults") end
+
+	for ctl, v in pairs(setNum) do
+		try("set " .. ctl, function() me:SetInput(ctl, v) end)
+	end
+	for ctl, p in pairs(setPt) do
+		local cur = me:GetInput(ctl, now)
+		local x = (type(cur) == "table") and (cur[1] or cur.X or 0) or 0
+		local y = (type(cur) == "table") and (cur[2] or cur.Y or 0) or 0
+		if p[1] then x = p[1] end
+		if p[2] then y = p[2] end
+		try("set point " .. ctl, function() me:SetInput(ctl, { x, y }) end)
+	end
+	me:SetInput("InheritData", table.concat(inhList, ";"))
+	if USE_INHERIT and txp then
+		for _, fdef in ipairs(D.FONT) do
+			local ok, v = pcall(function() return txp:GetInput(fdef.tp, now) end)
+			if ok and type(v) == "string" and v ~= "" then
+				try("set " .. fdef.ctl, function() me:SetInput(fdef.ctl, v) end)
+			end
+		end
+	end
+	me:SetInput("Captured", 1)
+	dbg(string.format("Import: %d Text+ values inherited", nInh))
+	return true
+end
+]==]
+
+local MAKELUT_BODY = [==[
+dbg("---- Text Jitter: Easing Curve ----")
+if lutConnected() then dbg("Easing curve already exists - edit it in the Spline panel") else ensureLUT() end
+]==]
+
+local RESET_BODY = [==[
+dbg("---- Text Jitter: Reset CLS ----")
+if not cls then print("ERROR: Text Jitter is not on a text field (right-click a Text+ / Text 3D text field > Modify With > Text Jitter)"); return end
+comp:StartUndo("Reset CLS")
+local oldOut = cls.CharacterLevelStyling:GetConnectedOutput()
+local oldSpl = oldOut and oldOut:GetTool() or nil
+try("cls:ConnectInput('CharacterLevelStyling', nil)", function() cls:ConnectInput("CharacterLevelStyling", nil) end)
+if oldSpl then pcall(function() oldSpl:Delete() end) end
+local pressed = false
+for _, fn in ipairs({
+	function() cls:SetInput("ClearAllStyling", 1, comp.CurrentTime) end,
+	function() cls.ClearAllStyling[comp.CurrentTime] = 1 end,
+	function() cls:SetInput("ClearAllStyling", 1) end,
+}) do
+	if not pressed then pressed = pcall(fn) end
+end
+comp:EndUndo(true)
+me:SetInput("Dirty", 1)
+dbg("animation removed: " .. tostring(cls.CharacterLevelStyling:GetConnectedOutput() == nil)
+	.. ", Clear All pressed: " .. tostring(pressed))
+]==]
+
+local IMPORT_BODY = [==[
+dbg("---- Text Jitter: Import ----")
+if not cls then
+	print("ERROR: Text Jitter is not on a text field (right-click a Text+ / Text 3D text field > Modify With > Text Jitter)")
+	return
+end
+doImport()
+]==]
+
+local BAKE_BODY = [==[
+local t0 = os.clock()
+-- phase timings (silent): the console benchmark reads them from TJ_LIVE_PROFILE
+local PROF, profLast = {}, t0
+-- console switches: TJ_EXP = { prof = true } prints where "compute frame" spends its time,
+-- TJ_EXP = { nohold = true } reads every keyframed value from Fusion (no end-value reuse)
+local EXP = rawget(_G, "TJ_EXP") or {}
+local SUB = { gi = 0, giN = 0, pack = 0 }
+local clock = os.clock
+local HOLD = { saved = 0, skipped = 0 }
+-- before the first / after the last keyframe a curve keeps its end value, so that read is reused;
+-- curves that loop or ping-pong (end values not held, checked once per curve) are read normally
+local keyRange = {}
+local function heldTime(id, t)
+	local r = keyRange[id]
+	if r == nil then
+		r = false
+		local ok, kf = pcall(function() return me[id]:GetKeyFrames() end)
+		if ok and type(kf) == "table" then
+			local lo, hi
+			for _, k in pairs(kf) do
+				if type(k) == "number" then
+					if not lo or k < lo then lo = k end
+					if not hi or k > hi then hi = k end
+				end
+			end
+			if lo then
+				r = { lo, hi }
+				local function same(a, b)
+					if type(a) == "number" and type(b) == "number" then return math.abs(a - b) < 1e-9 end
+					if type(a) == "table" and type(b) == "table" then
+						for k, x in pairs(a) do if type(x) == "number" and math.abs(x - (b[k] or 0)) > 1e-9 then return false end end
+						return true
+					end
+					return a == b
+				end
+				local ok2, good = pcall(function()
+					local vLo, vHi = me:GetInput(id, lo), me:GetInput(id, hi)
+					for _, d in ipairs({ 0.37, 7.13 }) do
+						if not same(me:GetInput(id, lo - d), vLo) then return false end
+						if not same(me:GetInput(id, hi + d), vHi) then return false end
+					end
+					return true
+				end)
+				if not (ok2 and good) then r = false; HOLD.skipped = HOLD.skipped + 1 end
+			end
+		end
+		keyRange[id] = r
+	end
+	if r then
+		if t < r[1] then return r[1] end
+		if t > r[2] then return r[2] end
+	end
+	return t
+end
+local function GI(obj, id, t)
+	if not EXP.prof then return obj:GetInput(id, t) end
+	local c = clock()
+	local v = obj:GetInput(id, t)
+	SUB.gi = SUB.gi + clock() - c
+	SUB.giN = SUB.giN + 1
+	return v
+end
+-- inputs that are neither keyframed nor driven by an expression are the same on every frame: read once
+local NILV = {}
+local inMemo, inVals = {}, {}
+local function inputAt(obj, tag, id, f)
+	local ck = tag .. "\0" .. id
+	local anim = inMemo[ck]
+	if anim == nil then
+		local ok, res = pcall(function()
+			local inp = obj[id]
+			if inp == nil then return true end
+			if inp:GetConnectedOutput() ~= nil then return true end
+			local ex = inp.GetExpression and inp:GetExpression() or nil
+			return ex ~= nil and ex ~= ""
+		end)
+		anim = (not ok) or (res == true)
+		inMemo[ck] = anim
+	end
+	if anim then return GI(obj, id, f) end
+	local v = inVals[ck]
+	if v == nil then
+		v = GI(obj, id, f)
+		if v == nil then v = NILV end
+		inVals[ck] = v
+	end
+	if v == NILV then return nil end
+	return v
+end
+local function PH(name) local c = os.clock(); PROF[#PROF + 1] = { name, c - profLast }; profLast = c end
+dbg("---- Text Jitter: Bake ----")
+if not cls then
+	print("ERROR (" .. tostring(me and me.Name) .. "): Text Jitter is not on a text field (right-click a Text+ / Text 3D text field > Modify With > Text Jitter)")
+	return
+end
+dbg("CLS: " .. cls.Name)
+
+if me:GetInput("Captured", comp.CurrentTime) ~= 1 then
+	dbg("first bake: importing existing CLS styling")
+	doImport()
+end
+
+local function hash(a, b, c)
+	local x = math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453
+	x = x - math.floor(x)
+	local y = math.sin(x * 91.345 + a * 3.71 + c * 1.37 + b * 0.713) * 24634.6345
+	return y - math.floor(y)
+end
+
+-- auto bake: read all static values with one SaveSettings() call instead of hundreds of GetInput calls.
+-- Inputs missing there are at their default; defaults of the channel inputs come from the same DEFS the UI uses.
+local SET, DEFV = nil, nil
+local SET_SRC = "none"
+do
+	local function grab(s)
+		if type(s) ~= "table" or type(s.Tools) ~= "table" then return nil end
+		for _, tl in pairs(s.Tools) do
+			if type(tl) == "table" and type(tl.Inputs) == "table" then return tl.Inputs end
+		end
+	end
+	pcall(function() SET = grab(me:SaveSettings()); if SET then SET_SRC = "SaveSettings" end end)
+	if not SET then pcall(function() SET = grab(comp:CopySettings(me)); if SET then SET_SRC = "CopySettings" end end) end
+	if SET then
+		DEFV = {}
+		local function chDefaults(prefix, list)
+			local pt = {}
+			for _, ch in ipairs(list) do
+				if ch.axis then
+					pt[ch.ctl] = pt[ch.ctl] or { 0, 0 }
+					pt[ch.ctl][ch.axis] = ch.def
+				else
+					DEFV[prefix .. ch.ctl] = ch.def
+				end
+				DEFV[prefix .. ch.key .. "_JLo"] = 0
+				DEFV[prefix .. ch.key .. "_JHi"] = 0
+				DEFV[prefix .. ch.grp .. "_UseJ"] = 0
+			end
+			for ctl, v in pairs(pt) do DEFV[prefix .. ctl] = v end
+			DEFV[prefix .. "UniformSize"] = 1
+		end
+		for _, L in ipairs(D.TR_LEVELS) do chDefaults(L.key .. "_", D.TR_CH) end
+		for e = 1, D.ELEMENTS do
+			chDefaults("E" .. e .. "_", D.ST_CH)
+			DEFV["E" .. e .. "_Enabled"] = (e == 1) and 1 or 0
+		end
+		chDefaults("T_", D.TX_CH)
+	end
+end
+
+-- values that are not animated do not depend on time: read them once instead of once per letter and frame
+local animMemo = {}
+local function animatedNow(id)
+	local a = animMemo[id]
+	if a == nil then
+		if SET then
+			local e = SET[id]
+			a = (e ~= nil and (e.SourceOp ~= nil or e.Expression ~= nil))
+		else
+			local ok, res = pcall(function()
+				local inp = me[id]
+				if inp == nil then return false end
+				if inp:GetConnectedOutput() ~= nil then return true end
+				local ex = inp.GetExpression and inp:GetExpression() or nil
+				return ex ~= nil and ex ~= ""
+			end)
+			a = (ok and res) and true or false
+		end
+		animMemo[id] = a
+	end
+	return a
+end
+
+local rawCache, rawCacheT = {}, {}
+local function raw(id, t)
+	-- animated: cache per id and time (rounded to 1/1000 frame, as before); static: once per id
+	local key = id
+	local slot = rawCache
+	if animatedNow(id) then
+		slot = rawCacheT[id]
+		if not slot then slot = {}; rawCacheT[id] = slot end
+		key = math.floor(t * 1000 + 0.5)
+		if not EXP.nohold and not (SET and SET[id] and SET[id].Expression) then
+			local th = heldTime(id, t)
+			if th ~= t then
+				local kh = math.floor(th * 1000 + 0.5)
+				local vh = slot[kh]
+				if vh == nil then vh = GI(me, id, th); if vh == nil then vh = 0 end; slot[kh] = vh end
+				HOLD.saved = HOLD.saved + 1
+				slot[key] = vh
+				return vh
+			end
+		end
+	end
+	local v = slot[key]
+	if v == nil then
+		local e = SET and SET[id]
+		if SET and e == nil and DEFV[id] ~= nil then
+			v = DEFV[id]
+		elseif e ~= nil and e.Value ~= nil and e.SourceOp == nil and e.Expression == nil and type(e.Value) ~= "userdata" then
+			v = e.Value
+		else
+			if v == nil then v = GI(me, id, t) end
+		end
+		if v == nil then v = 0 end
+		slot[key] = v
+	end
+	return v
+end
+local function val(id, t, axis)
+	local v = raw(id, t)
+	if axis then
+		if type(v) == "table" then
+			v = v[axis] or (axis == 1 and v.X) or (axis == 2 and v.Y) or 0
+		else
+			v = 0
+		end
+	end
+	if type(v) ~= "number" then v = 0 end
+	return v
+end
+
+local isAnimated = animatedNow
+
+local textCache = {}
+local function textAt(f)
+	if not animatedNow("Text") then f = "static" end   -- unanimated text: read once
+	local s = textCache[f]
+	if s == nil then
+		s = GI(me, "Text", f == "static" and comp.CurrentTime or f)
+		if type(s) ~= "string" then s = "" end
+		textCache[f] = s
+	end
+	return s
+end
+
+local rankCache = {}
+local function getRanks(n, order, seed)
+	local ck = n .. ":" .. order
+	if rankCache[ck] then return rankCache[ck] end
+	local r = {}
+	if order == 5 then
+		for i = 0, n - 1 do r[i] = val("OrderCurve", i) end
+		rankCache[ck] = r
+		return r
+	end
+	if order == 4 then
+		local idx = {}
+		for i = 0, n - 1 do idx[#idx + 1] = i end
+		table.sort(idx, function(a, b) return hash(a, seed + 99.1, 0) < hash(b, seed + 99.1, 0) end)
+		for k, i in ipairs(idx) do r[i] = k - 1 end
+	else
+		local mid = (n - 1) / 2
+		for i = 0, n - 1 do
+			if order == 0 then r[i] = i
+			elseif order == 1 then r[i] = n - 1 - i
+			elseif order == 2 then r[i] = math.floor(math.abs(i - mid) + 0.5)
+			else r[i] = math.floor(mid - math.abs(i - mid) + 0.5) end
+		end
+	end
+	rankCache[ck] = r
+	return r
+end
+
+local stored, rawEntries = {}, {}
+
+local INH = {}
+local inhStr = USE_INHERIT and me:GetInput("InheritData", comp.CurrentTime) or nil
+if type(inhStr) == "string" then
+	for item in inhStr:gmatch("[^;]+") do
+		local k, v = item:match("^([^=]+)=(.+)$")
+		if k and tonumber(v) then INH[k] = tonumber(v) end
+	end
+end
+
+local UNI = {}
+
+PH("prepare")
+local now     = comp.CurrentTime
+local order   = math.floor(val("Order", now) + 0.5)
+local seed    = val("Seed", now)
+local animJ   = val("AnimateJitter", now) == 1
+local hold    = math.max(1, val("HoldFrames", now))
+local smooth  = val("Smooth", now) == 1
+local interp  = math.floor(val("Interpolation", now) + 0.5)
+local easeIn  = math.max(0, math.min(100, val("EaseIn", now))) / 100
+local easeOut = math.max(0, math.min(100, val("EaseOut", now))) / 100
+
+local lutPts = nil
+local manualCurve = interp == 7 and animJ and smooth
+if not manualCurve then stashLUT() end
+if manualCurve then
+	ensureLUT()
+	pcall(function()
+		local spl = readLUTSpline()
+		if spl then
+			lutPts = {}
+			for x, k in pairs(spl) do
+				if type(x) == "number" and type(k) == "table" then
+					lutPts[#lutPts + 1] = { x = x, y = k[1] or 0, LH = k.LH, RH = k.RH,
+						lin = k.Flags and k.Flags.Linear }
+				end
+			end
+			table.sort(lutPts, function(a, b) return a.x < b.x end)
+			if #lutPts < 2 then lutPts = nil end
+		end
+	end)
+	if lutPts then dbg("easing curve: " .. #lutPts .. " points") else warn("easing curve not found -> linear easing used") end
+end
+
+local function lutEval(x)
+	if not lutPts then return x end
+	if x <= lutPts[1].x then return lutPts[1].y end
+	if x >= lutPts[#lutPts].x then return lutPts[#lutPts].y end
+	for k = 1, #lutPts - 1 do
+		local a, b = lutPts[k], lutPts[k + 1]
+		if x >= a.x and x <= b.x then
+			local dx = b.x - a.x
+			if dx <= 0 then return b.y end
+			local p1 = a.RH or { a.x + dx / 3, a.y + (b.y - a.y) / 3 }
+			local p2 = b.LH or { b.x - dx / 3, b.y - (b.y - a.y) / 3 }
+			local function bz(t, v0, v1, v2, v3)
+				local u = 1 - t
+				return u * u * u * v0 + 3 * u * u * t * v1 + 3 * u * t * t * v2 + t * t * t * v3
+			end
+			local lo, hi = 0, 1
+			for _ = 1, 30 do
+				local mid = (lo + hi) / 2
+				if bz(mid, a.x, p1[1], p2[1], b.x) < x then lo = mid else hi = mid end
+			end
+			return bz((lo + hi) / 2, a.y, p1[2], p2[2], b.y)
+		end
+	end
+	return x
+end
+
+local function bezEase(x)
+	local x1, x2 = easeIn, 1 - easeOut
+	local function bx(t) local u = 1 - t; return 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t end
+	local function by(t) local u = 1 - t; return 3 * u * t * t + t * t * t end
+	local lo, hi = 0, 1
+	for _ = 1, 30 do
+		local mid = (lo + hi) / 2
+		if bx(mid) < x then lo = mid else hi = mid end
+	end
+	return by((lo + hi) / 2)
+end
+local invert  = val("InvertRange", now) == 1
+local selMode = math.floor(val("SelectionMode", now) + 0.5)   -- 0 range, 1 manual
+
+local fStart, fEnd
+if val("UseRenderRange", now) == 1 then
+	local a = comp:GetAttrs()
+	fStart, fEnd = a.COMPN_RenderStart, a.COMPN_RenderEnd
+else
+	fStart, fEnd = val("BakeStart", now), val("BakeEnd", now)
+end
+fStart, fEnd = math.floor(fStart), math.floor(fEnd)
+if fEnd < fStart then fStart, fEnd = fEnd, fStart end
+
+local sepSeeds = val("SeparateSeeds", now) == 1
+local GROUP_SEED = {
+	text      = sepSeeds and val("SeedText", now) or 0,
+	transform = sepSeeds and val("SeedTransform", now) or 0,
+	styling   = sepSeeds and val("SeedStyling", now) or 0,
+}
+
+local GROUP_RANGE_ID = { text = "Text", transform = "Transform", styling = "Styling" }
+local sepAnim = val("SeparateAnim", now) == 1
+local GROUP_ANIM = {}
+for _, g in ipairs({ { "text", "Text" }, { "transform", "Transform" }, { "styling", "Styling" } }) do
+	if sepAnim then
+		GROUP_ANIM[g[1]] = { on = val(g[2] .. "Animate", now) == 1, hold = math.max(1, val(g[2] .. "Hold", now)) }
+	else
+		GROUP_ANIM[g[1]] = { on = animJ, hold = hold }
+	end
+end
+
+local function rnd(e, c, t, gs, grp)
+	local sd = seed + (gs or 0) * 7.31
+	local ga = GROUP_ANIM[grp] or { on = animJ, hold = hold }
+	if not ga.on then
+		return (hash(e, sd * 13.17 + c * 0.0123, 0) - 0.5) * 2
+	end
+	local hold = ga.hold
+	local s = t / hold
+	local step = math.floor(s)
+	local r0 = hash(e, sd * 13.17 + c * 0.0123, step)
+	if not smooth then return (r0 - 0.5) * 2 end
+	local r1 = hash(e, sd * 13.17 + c * 0.0123, step + 1)
+	local fr = s - step
+	if interp == 1 then fr = fr * fr * (3 - 2 * fr)                          -- ease in/out
+	elseif interp == 2 then fr = fr * fr                                       -- ease in
+	elseif interp == 3 then fr = 1 - (1 - fr) * (1 - fr)                       -- ease out
+	elseif interp == 4 then fr = fr * fr * fr * (fr * (fr * 6 - 15) + 10)      -- smoother
+	elseif interp == 5 then fr = 0.5 - 0.5 * math.cos(math.pi * fr)          -- sine
+	elseif interp == 6 then fr = bezEase(fr)                                   -- custom ease in/out weights
+	elseif interp == 7 then fr = lutEval(fr)                                  -- manual easing curve (LUT)
+	end
+	return ((r0 + (r1 - r0) * fr) - 0.5) * 2
+end
+
+local function makeChan(clsId, idx, ctlId, axis, jitId, def, rkey, ch, grp)
+	local k = clsId .. "#" .. idx
+	if INH[k] then def = INH[k] end
+	if ch.discrete then jitId = nil end
+	if jitId and val(ch.useId or "", now) ~= 1 then jitId = nil end
+	if stored[k] or UNI[k] or isAnimated(ctlId)
+	   or (jitId and (isAnimated(jitId .. "Lo") or isAnimated(jitId .. "Hi")))
+	   or math.abs(val(ctlId, now, axis) - def) > 1e-6
+	   or (jitId and (val(jitId .. "Lo", now) ~= 0 or val(jitId .. "Hi", now) ~= 0)) then
+		local jLo, jHi = jitId and (jitId .. "Lo"), jitId and (jitId .. "Hi")
+		return { id = clsId, idx = idx, ctl = ctlId, axis = axis, jit = jitId, def = def,
+		         jitLo = jLo, jitHi = jHi,
+		         ctlConst = (not isAnimated(ctlId)) and val(ctlId, now, axis) or nil,
+		         loConst = (jLo and not isAnimated(jLo)) and val(jLo, now) or nil,
+		         hiConst = (jHi and not isAnimated(jHi)) and val(jHi, now) or nil,
+		         rkey = rkey, min = ch.min, max = ch.max, stored = stored[k], uni = UNI[k],
+		         gseed = GROUP_SEED[grp] or 0, discrete = ch.discrete, grp = grp }
+	end
+	return nil
+end
+
+local function pairOf(list, key)
+	for _, c2 in ipairs(list) do if c2.key == key then return c2 end end
+end
+
+local jobs = {}
+for _, L in ipairs(D.TR_LEVELS) do
+	local chans = {}
+	for _, ch in ipairs(D.TR_CH) do
+		local jitId = L.key .. "_" .. ch.key .. "_J"
+		local rkey  = L.base + ch.sfx
+		if ch.pair and val(L.key .. "_UniformSize", now) == 1 then
+			local p = pairOf(D.TR_CH, ch.pair)
+			jitId = L.key .. "_" .. p.key .. "_J"
+			rkey  = L.base + p.sfx
+		end
+		local c = makeChan(L.base + ch.sfx, 0, L.key .. "_" .. ch.ctl, ch.axis, jitId, ch.def, rkey,
+			setmetatable({ useId = L.key .. "_" .. ch.grp .. "_UseJ" }, { __index = ch }), "transform")
+		if c then chans[#chans + 1] = c end
+	end
+	if #chans > 0 then jobs[#jobs + 1] = { mode = L.mode, chans = chans } end
+end
+
+local charChans = {}
+for _, ch in ipairs(D.TX_CH) do
+	local c = makeChan(ch.id, 0, "T_" .. ch.ctl, nil, "T_" .. ch.key .. "_J", ch.def, ch.id,
+		setmetatable({ useId = "T_" .. ch.grp .. "_UseJ" }, { __index = ch }), "text")
+	if c then charChans[#charChans + 1] = c end
+end
+local enabledEntries = {}
+local skippedElems = 0
+for e = 1, D.ELEMENTS do
+	local idx = e - 1
+	local en = val("E" .. e .. "_Enabled", now)
+	local defEn = INH["2000#" .. idx] or ((e == 1) and 1 or 0)
+	if en ~= defEn then enabledEntries[#enabledEntries + 1] = { idx = idx, v = en } end
+	local elemOn = (en == 1)
+	if not elemOn then skippedElems = skippedElems + 1 end
+	for _, ch in ipairs(elemOn and D.ST_CH or {}) do
+		local jitId = "E" .. e .. "_" .. ch.key .. "_J"
+		local rkey  = ch.id + idx * 1000
+		if ch.pair and val("E" .. e .. "_UniformSize", now) == 1 then
+			local p = pairOf(D.ST_CH, ch.pair)
+			jitId = "E" .. e .. "_" .. p.key .. "_J"
+			rkey  = p.id + idx * 1000
+		end
+		local c = makeChan(ch.id, idx, "E" .. e .. "_" .. ch.ctl, ch.axis, jitId, ch.def, rkey,
+			setmetatable({ useId = "E" .. e .. "_" .. ch.grp .. "_UseJ" }, { __index = ch }), "styling")
+		if c then
+			local sm = math.floor(val("E" .. e .. "_JitterPer", now) + 0.5)
+			local dm = math.floor(val("E" .. e .. "_DelayPer", now) + 0.5)
+			if sm == 1 or sm == 2 then c.sMode = sm end
+			if dm == 1 or dm == 2 or dm == 3 then c.dMode = dm end
+			charChans[#charChans + 1] = c
+		end
+	end
+end
+if #charChans > 0 then jobs[#jobs + 1] = { mode = 0, chans = charChans } end
+
+local nActive = 0
+for _, job in ipairs(jobs) do nActive = nActive + #job.chans end
+dbg(string.format("frames %d - %d, active channels: %d, kept raw entries: %d, jitter %s, switched-off elements skipped: %d",
+	fStart, fEnd, nActive, #rawEntries, animJ and ("every " .. hold .. " frames") or "still", skippedElems))
+
+local function num(v)
+	-- values are already rounded to 5 decimals; %.14g prints exactly those digits
+	if v == 0 then return "0" end
+	return string.format("%.14g", v)
+end
+local function fmtEntry(id, a, b, idx, v)
+	local s = "{" .. id .. "," .. a .. "," .. b
+	if idx and idx > 0 then s = s .. ",Index=" .. idx end
+	if v ~= nil then s = s .. ",Value=" .. num(v) end
+	return s .. "}"
+end
+
+-- entries of one channel are already in letter order, so only the channels need ordering (CLS id, element index)
+local function packBuckets(nums, order)
+	table.sort(order, function(x, y)
+		if x.id ~= y.id then return x.id < y.id end
+		return (x.idx or 0) < (y.idx or 0)
+	end)
+	local out = {}
+	local floor = math.floor
+	for _, c in ipairs(order) do
+		local b = nums[c]
+		local id, idx = c.id, c.idx or 0
+		local ca, cb, cv = nil, nil, nil
+		for k = 1, #b, 3 do
+			local a, bb = b[k], b[k + 1]
+			local v = floor(b[k + 2] * 100000 + 0.5) / 100000
+			if ca and cv == v and a == cb + 1 then
+				cb = bb
+			else
+				if ca then out[#out + 1] = fmtEntry(id, ca, cb, idx, cv) end
+				ca, cb, cv = a, bb, v
+			end
+		end
+		if ca then out[#out + 1] = fmtEntry(id, ca, cb, idx, cv) end
+	end
+	return out
+end
+
+local fontMode = math.floor(val("FontJitter", now) + 0.5)   -- 0 off, 1 all fonts, 2 allow only, 3 exclude
+local fontOwn  = val("FontOwnTiming", now) == 1
+local fontOwnRange = val("FontOwnRange", now) == 1
+local fontAnim = val("FontAnimate", now) == 1
+local fontHold = math.max(1, val("FontHold", now))
+local fontList = nil
+if fontMode ~= 0 then
+	local listed = {}
+	local txt = me:GetInput("FontList", now)
+	if type(txt) == "string" and fontMode >= 2 then
+		for line in txt:gmatch("[^\r\n]+") do
+			-- "Font", "Font | Style" or "Font | Style | Color" (color: #RRGGBB or r,g,b in 0..1)
+			local parts = {}
+			for p in (line .. "|"):gmatch("([^|]*)|") do parts[#parts + 1] = p:match("^%s*(.-)%s*$") end
+			local fnt, sty, colTxt = parts[1], parts[2], parts[3]
+			local col = nil
+			if colTxt and colTxt ~= "" then
+				local hx = colTxt:match("^#?(%x%x%x%x%x%x)$")
+				if hx then
+					col = { tonumber(hx:sub(1, 2), 16) / 255, tonumber(hx:sub(3, 4), 16) / 255, tonumber(hx:sub(5, 6), 16) / 255 }
+				else
+					local r, g, b = colTxt:match("^([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)$")
+					if r then col = { tonumber(r), tonumber(g), tonumber(b) } end
+				end
+			end
+			if fnt and fnt ~= "" then
+				listed[#listed + 1] = { font = fnt, style = (sty and sty ~= "" and sty or nil), color = col }
+			end
+		end
+	end
+	local tFont = os.clock()
+	local all = rawget(_G, "CJF_FONT_CACHE")
+	local cached = all ~= nil
+	if not all then
+		for _, fn in ipairs({
+			function() return fu:GetFontList() end,
+			function() return fu.FontManager:GetFontList() end,
+			function() return fu:FontManager():GetFontList() end,
+		}) do
+			if not all then
+				local ok, r = pcall(fn)
+				if ok and type(r) == "table" then all = r end
+			end
+		end
+		if all then pcall(function() rawset(_G, "CJF_FONT_CACHE", all) end) end
+	end
+	dbg(string.format("font list: %s, %.2fs", cached and "from cache" or "read from Fusion", os.clock() - tFont))
+	local STYLES = {}     -- lower-case name -> { name = ..., styles = {...} }
+	if all then
+		local shown = false
+		for k, v in pairs(all) do
+			local name, styles = nil, {}
+			if type(k) == "string" then
+				name = k
+				if type(v) == "table" then
+					for k2, v2 in pairs(v) do
+						if type(k2) == "string" then
+							styles[#styles + 1] = k2
+						elseif type(v2) == "string" and not v2:find("[\\/]") then
+							styles[#styles + 1] = v2
+						end
+					end
+				end
+			elseif type(v) == "string" then
+				name = v
+			end
+			if name then
+				table.sort(styles)
+				STYLES[name:lower()] = { name = name, styles = styles }
+				if not shown then
+					shown = true
+					dbg("font list sample: " .. name .. " -> " .. (#styles > 0 and table.concat(styles, ", ") or "(no styles given)"))
+				end
+			end
+		end
+	end
+
+	local function validStyle(fontName, wanted)
+		local e = STYLES[fontName:lower()]
+		if not e or #e.styles == 0 then return wanted end
+		local function has(st)
+			if type(st) ~= "string" then return nil end
+			for _, x in ipairs(e.styles) do if x:lower() == st:lower() then return x end end
+		end
+		return has(wanted) or has(me:GetInput("T_Style", now)) or has("Regular") or e.styles[1]
+	end
+
+	local candidates = {}
+	if fontMode == 2 then
+		candidates = listed
+	elseif all then
+		local skip = {}
+		if fontMode == 3 then for _, e in ipairs(listed) do skip[e.font:lower()] = true end end
+		for lname, e in pairs(STYLES) do
+			if not skip[lname] then candidates[#candidates + 1] = { font = e.name } end
+		end
+		table.sort(candidates, function(a, b) return a.font < b.font end)
+	else
+		warn("font jitter: installed font list not available to scripts -> use 'Allow Only' with your own list")
+	end
+	fontList = {}
+	for _, c in ipairs(candidates) do
+		fontList[#fontList + 1] = { font = c.font, style = validStyle(c.font, c.style), color = c.color }
+	end
+	local maxFonts = math.floor(val("MaxFonts", now) + 0.5)
+	if fontList and maxFonts > 0 and #fontList > maxFonts then
+		local sd = seed + GROUP_SEED.text * 7.31
+		for k, e in ipairs(fontList) do e.r = hash(k, sd * 3.3 + 0.77, 0.25) end
+		table.sort(fontList, function(a, b) return a.r < b.r end)
+		local cut = {}
+		for k = 1, maxFonts do cut[k] = fontList[k] end
+		fontList = cut
+	end
+	dbg("Font jitter: " .. (fontList and #fontList or 0) .. " fonts to pick from")
+	local fontColors = false
+	for _, f in ipairs(fontList) do if f.color then fontColors = true end end
+	if fontColors then
+		for _, job in ipairs(jobs) do
+			local keep = {}
+			for _, c in ipairs(job.chans) do
+				if not ((c.idx or 0) == 0 and (c.id == 2401 or c.id == 2402 or c.id == 2403)) then keep[#keep + 1] = c end
+			end
+			job.chans = keep
+		end
+	end
+end
+
+local keys = {}
+local total = fEnd - fStart
+local entryCount = 0
+local frames = {}   -- { f, body } per computed frame; identical runs are thinned out afterwards
+
+-- nothing can change over time (no animated input, no animated jitter or font timing):
+-- every frame would be identical, so compute one frame and hold it
+local staticBake = false
+if SET then
+	local anyAnim = false
+	for _, e in pairs(SET) do if e.SourceOp ~= nil or e.Expression ~= nil then anyAnim = true break end end
+	local anyJit = false
+	for _, ga in pairs(GROUP_ANIM) do if ga.on then anyJit = true end end
+	local fontMoves = fontMode ~= 0 and fontOwn and fontAnim
+	staticBake = not anyAnim and not anyJit and not fontMoves
+end
+local fLast = staticBake and fStart or fEnd
+PH("read settings")
+for f = fStart, fLast do
+	local s = textAt(f)
+	local delay = val("Delay", f)
+	local rS, rE = val("RangeStart", f), val("RangeEnd", f)
+	if rS > rE then rS, rE = rE, rS end
+
+	local arr = {}
+	local nums, numOrder = {}, {}
+	for _, r in ipairs(rawEntries) do
+		arr[#arr + 1] = fmtEntry(r.id, r.a, r.b, r.idx, r.v)
+	end
+	local nChars = countElements(s, 0)
+	for _, en in ipairs(enabledEntries) do
+		if nChars > 0 then arr[#arr + 1] = fmtEntry(2000, 0, nChars - 1, en.idx, en.v) end
+	end
+
+	local soft = math.max(0, val("RangeSoftness", f))
+	local sepRanges = val("SeparateRanges", f) == 1
+	local GMAP, GRANK = {}, {}
+	for m = 1, 2 do
+		GMAP[m] = groupOf(s, m)
+		GRANK[m] = getRanks(#getSpans(s, m), order, seed)
+	end
+	for _, job in ipairs(jobs) do
+		local spans = getSpans(s, job.mode)
+		local n = #spans
+		local ranks = getRanks(n, order, seed)
+		for i = 0, n - 1 do
+			local sp = spans[i + 1]
+			local wCache = {}
+			local function weight(grp)
+				local key = sepRanges and (grp or "") or "_"
+				if wCache[key] then return wCache[key] end
+				local w
+				if selMode == 1 then
+					w = (val("ManualSelect", i) >= 0.5) and 1 or 0
+				else
+					local a, b = rS, rE
+					if sepRanges and GROUP_RANGE_ID[grp] then
+						a = val(GROUP_RANGE_ID[grp] .. "RangeStart", f)
+						b = val(GROUP_RANGE_ID[grp] .. "RangeEnd", f)
+						if a > b then a, b = b, a end
+					end
+					local pos = (i + 0.5) / math.max(n, 1)
+					if pos >= a and pos <= b then
+						w = 1
+					elseif soft > 0 then
+						local d = ((pos < a) and (a - pos) or (pos - b)) * n
+						w = math.max(0, 1 - d / soft)
+						w = w * w * (3 - 2 * w)
+					else
+						w = 0
+					end
+				end
+				if invert then w = 1 - w end
+				wCache[key] = w
+				return w
+			end
+			local tc = f - delay * ranks[i]
+			for _, c in ipairs(job.chans) do
+				local t, ri = tc, i
+				if c.dMode == 3 then
+					t = f                                   -- Delay Per: None
+				elseif c.dMode then
+					local gi = GMAP[c.dMode][i]
+					if gi then t = f - delay * GRANK[c.dMode][gi] end
+				end
+				if c.sMode then ri = GMAP[c.sMode][i] or i end
+				local w = weight(c.grp)
+				local st = c.stored and c.stored[sp.a]
+				local vOut = st or c.uni or c.def        -- unselected: keep original
+				local v = vOut
+				if w > 0 then
+					local vIn = (st or c.def) + ((c.ctlConst or val(c.ctl, t, c.axis)) - c.def)
+					if c.jit then
+						local lo, hi = c.loConst or val(c.jitLo, t), c.hiConst or val(c.jitHi, t)
+						if lo ~= 0 or hi ~= 0 then
+							vIn = vIn + lo + (rnd(ri, c.rkey, t, c.gseed, c.grp) + 1) * 0.5 * (hi - lo)
+						end
+					end
+					v = vOut + (vIn - vOut) * w
+					if c.discrete then v = (w >= 0.5) and math.floor(vIn + 0.5) or vOut end
+					if c.min and v < c.min then v = c.min end
+					if c.max and v > c.max then v = c.max end
+				end
+				if math.abs(v - c.def) > 1e-6 then
+					local bucket = nums[c]
+					if not bucket then bucket = {}; nums[c] = bucket; numOrder[#numOrder + 1] = c end
+					local nb = #bucket
+					bucket[nb + 1] = sp.a; bucket[nb + 2] = sp.b; bucket[nb + 3] = v
+				end
+			end
+		end
+	end
+
+	local function fontSelected(i, n)
+		local pos = (i + 0.5) / math.max(n, 1)
+		if fontOwnRange then
+			local a, b = val("FontRangeStart", f), val("FontRangeEnd", f)
+			if a > b then a, b = b, a end
+			return pos >= a and pos <= b
+		end
+		local sel
+		if selMode == 1 then
+			sel = val("ManualSelect", i) >= 0.5
+		else
+			sel = pos >= rS and pos <= rE
+		end
+		if invert then sel = not sel end
+		return sel
+	end
+
+	if fontMode ~= 0 and fontList and #fontList > 0 then
+		local spans = getSpans(s, 0)
+		local n = #spans
+		local ranks = getRanks(n, order, seed)
+		local baseStyle = inputAt(me, "me", "T_Style", f)
+		for i = 0, n - 1 do
+			if fontSelected(i, n) then
+				local t = f - delay * ranks[i]
+				local r
+				if fontOwn then
+					local step = fontAnim and math.floor(t / fontHold) or 0
+					r = hash(i, (seed + GROUP_SEED.text * 7.31) * 13.17 + 1.23, step + 0.5)
+				else
+					r = (rnd(i, 100, t, GROUP_SEED.text) + 1) / 2
+				end
+				local pick = fontList[math.min(#fontList, math.floor(r * #fontList) + 1)]
+				arr[#arr + 1] = string.format("{100,%d,%d,String=%q}", i, i, pick.font)
+				local st = pick.style or baseStyle
+				if type(st) == "string" and st ~= "" then
+					arr[#arr + 1] = string.format("{109,%d,%d,String=%q}", i, i, st)
+				end
+				if pick.color then   -- the font's own color (element 1 fill)
+					for k = 1, 3 do arr[#arr + 1] = fmtEntry(2400 + k, i, i, 0, math.floor(pick.color[k] * 100000 + 0.5) / 100000) end
+				end
+			end
+		end
+	end
+
+	for _, fdef in ipairs(D.FONT) do
+		if fontMode ~= 0 and fontList and #fontList > 0 then break end
+		local fv = inputAt(me, "me", fdef.ctl, f)
+		local inh = nil
+		if txp then inh = inputAt(txp, "tp", fdef.tp, f) end
+		if type(fv) == "string" and fv ~= "" and fv ~= inh then
+			local spans = getSpans(s, 0)
+			local n = #spans
+			for i = 0, n - 1 do
+				if fontSelected(i, n) then
+					arr[#arr + 1] = string.format("{%d,%d,%d,String=%q}", fdef.id, i, i, fv)
+				end
+			end
+		end
+	end
+
+	local pc = EXP.prof and clock()
+	for _, e in ipairs(packBuckets(nums, numOrder)) do arr[#arr + 1] = e end
+	if pc then SUB.pack = SUB.pack + clock() - pc end
+	frames[#frames + 1] = { f = f, body = table.concat(arr, ","), n = #arr }
+end
+if staticBake and fEnd > fStart then
+	frames[#frames + 1] = { f = fEnd, body = frames[1].body, n = frames[1].n }
+end
+
+-- keep only the first and last frame of every run of identical frames: in between, the CLS shows the
+-- same styling anyway (and the linear 0..1 spline value interpolates to the same numbers)
+local kept = 0
+for i, fr in ipairs(frames) do
+	local prev, nxt = frames[i - 1], frames[i + 1]
+	if not prev or not nxt or prev.body ~= fr.body or nxt.body ~= fr.body then
+		local yv = (total > 0) and ((fr.f - fStart) / total) or 0
+		keys[#keys + 1] = string.format(
+			"[%d]={%s,Flags={Linear=true,LockedY=true},Value=StyledText{Array={%s},Value=\"\"}}",
+			fr.f, num(yv), fr.body)
+		kept = kept + fr.n
+	end
+end
+entryCount = kept
+
+local splName = cls.Name .. "_JitterBake_" .. tostring(os.time()) .. "_" .. tostring(math.floor((os.clock() * 1000) % 1000000))
+do
+	local base, n = splName, 1
+	while n <= 50 and comp:FindTool(splName) do splName = base .. "_" .. n; n = n + 1 end
+end
+PH("compute frame")
+if EXP.prof then
+	local ct = PROF[#PROF][2]
+	local jok, js = pcall(function() return jit and jit.status() end)
+	print(string.format("   compute: GetInput %.0f ms (%d calls) | packing %.0f ms | Lua math etc. %.0f ms | JIT %s",
+		SUB.gi * 1000, SUB.giN, SUB.pack * 1000, (ct - SUB.gi - SUB.pack) * 1000, jok and tostring(js) or "unknown"))
+	if not EXP.nohold then
+		print(string.format("   hold: %d reads outside the keyframes reused, %d curves not held (loop/ping-pong)", HOLD.saved, HOLD.skipped))
+	end
+end
+local snippet = "{ Tools = ordered() { " .. splName .. " = BezierSpline { "
+	.. "SplineColor = { Red = 28, Green = 216, Blue = 243 }, NameSet = true, KeyFrames = { "
+	.. table.concat(keys, ",") .. " } } } }"
+dbg(string.format("snippet: %.1f KB", #snippet / 1024))
+
+local st = bmd.readstring(snippet)
+PH("parse snippet")
+if not st then print("ERROR: snippet could not be parsed"); return end
+
+local oldOut = cls.CharacterLevelStyling:GetConnectedOutput()
+local oldSpl = oldOut and oldOut:GetTool() or nil
+
+comp:StartUndo(LIVE and "Text Jitter Auto Bake" or "Bake Text Jitter")
+comp:Lock()
+local okPaste, errPaste = pcall(function() comp:Paste(st) end)
+PH("paste")
+comp:Unlock()
+if not okPaste then
+	comp:EndUndo(false)
+	print("ERROR: paste failed: " .. tostring(errPaste)); return
+end
+
+local spl = comp:FindTool(splName)
+if not spl then
+	pcall(function()
+		for _, tl in pairs(comp:GetToolList(false, "BezierSpline") or {}) do
+			local n = tl.Name
+			if type(n) == "string" and n:sub(1, #splName) == splName and n:sub(#splName + 1):match("^_?%d*$") then
+				spl = tl; splName = n
+			end
+		end
+	end)
+end
+if not spl then
+	comp:EndUndo(false)
+	print("ERROR: pasted spline not found (" .. splName .. ")"); return
+end
+
+local okC, resC = pcall(function() return cls:ConnectInput("CharacterLevelStyling", spl) end)
+PH("connect")
+dbg("connect: ok=" .. tostring(okC) .. " result=" .. tostring(resC))
+
+if oldSpl and oldSpl.Name ~= splName then
+	local okD = pcall(function() oldSpl:Delete() end)
+	dbg("old spline " .. oldSpl.Name .. " removed: " .. tostring(okD))
+end
+PH("delete old spline")
+comp:EndUndo(not LIVE)   -- auto bakes leave no undo steps behind
+PH("end undo")
+
+rawset(_G, "TJ_LIVE_PROFILE", PROF)
+rawset(_G, "TJ_LIVE_SETSRC", SET_SRC)
+
+local animIds = {}
+if SET then
+	for id, e in pairs(SET) do if e.SourceOp ~= nil or e.Expression ~= nil then animIds[#animIds + 1] = id end end
+else
+	pcall(function()
+		for _, inp in pairs(me:GetInputList()) do
+			if inp:GetConnectedOutput() then
+				local a = inp:GetAttrs()
+				if a and a.INPS_ID then animIds[#animIds + 1] = a.INPS_ID end
+			end
+		end
+	end)
+end
+me:SetInput("AnimList", table.concat(animIds, ";"))
+PH("anim list")
+
+-- snapshot of all static values: the warning compares against this, so loading a baked comp stays quiet
+local SNAP_SKIP = { BakedState = true, AnimList = true, Dirty = true, Captured = true, InheritData = true,
+                    LivePreview = true, LiveTick = true, LiveDone = true, SetupTick = true,
+                    CurveData = true, InterpLUT = true, TransformLevel = true, TransformLevel2 = true,
+                    TransformLevel3 = true, SelectElement = true }
+local snap = {}
+if SET then
+	-- "v2": only values that differ from their default; the Fuse knows the defaults of all its inputs
+	snap[1] = "v2=1"
+	for id, e in pairs(SET) do
+		if not SNAP_SKIP[id] and e.SourceOp == nil and e.Expression == nil and e.Value ~= nil then
+			local v = e.Value
+			if type(v) == "userdata" then v = me:GetInput(id, comp.CurrentTime) end
+			snap[#snap + 1] = id .. "=" .. valKey(v)
+		end
+	end
+else pcall(function()
+	for _, inp in pairs(me:GetInputList()) do
+		local a = inp:GetAttrs()
+		local id, ctl = a and a.INPS_ID, a and a.INPID_InputControl
+		if id and not SNAP_SKIP[id] and ctl ~= "LabelControl" and ctl ~= "ButtonControl"
+		   and a.INPS_DataType ~= "Image" and not inp:GetConnectedOutput() then
+			snap[#snap + 1] = id .. "=" .. valKey(me:GetInput(id, comp.CurrentTime))
+		end
+	end
+end) end
+me:SetInput("BakedState", table.concat(snap, ";"))
+PH("fingerprint")
+me:SetInput("Dirty", 0)
+dbg(string.format("done: %d keyframes, %d entries, %.2fs", #keys, entryCount, os.clock() - t0))
+]==]
+
+local HEAD = "local D = (function() " .. DEFS .. " end)()\nlocal valKey = (function() " .. VALKEY .. " end)()\n" .. SCRIPT_COMMON .. "\n"
+local BAKE_SCRIPT   = HEAD .. "local LIVE = false\n" .. BAKE_BODY
+-- auto bake: runs when the Fuse nudges the hidden LiveTick input; never twice at once
+-- Fusion queues one run per trigger and runs them one after another. Each run first checks whether a newer
+-- state was already baked (LiveDone = tick of the last bake); outdated runs skip, so a drag ends in one bake.
+local LIVE_SCRIPT   = "if rawget(_G, 'TJ_LIVE_BUSY') then return end\n"
+	.. "if tool:GetInput('LivePreview') ~= 1 then return end\n"
+	.. "local tick, done = tool:GetInput('LiveTick'), tool:GetInput('LiveDone')\n"
+	.. "if tick == done then return end\n"
+	.. "rawset(_G, 'TJ_LIVE_BUSY', true)\n"
+	.. "local ok, err = pcall(function()\n" .. HEAD .. "local LIVE = true\n" .. BAKE_BODY .. "\nend)\n"
+	.. "rawset(_G, 'TJ_LIVE_BUSY', nil)\n"
+	.. "if ok then tool:SetInput('LiveDone', tick) else print('Text Jitter auto bake: ' .. tostring(err)) end\n"
+local IMPORT_SCRIPT = HEAD .. IMPORT_BODY
+local SETUP_SCRIPT  = HEAD   -- the common part alone: adds the CLS when the Fuse sits directly on a Text+
+local MAKELUT_SCRIPT = HEAD .. MAKELUT_BODY
+local RESET_SCRIPT = HEAD .. RESET_BODY
+
+local LevelUI   = nil   -- [level] = { groups = { {label=, kids={}} }, singles = {} }
+local ElemUI    = nil   -- [element] = same
+local BakeMain  = nil   -- the Bake button on the Controls page
+local ElemEnIn  = {}    -- [element number] = its Enabled input
+local ElemOn    = { true }   -- like the Text+: a switched-off element only shows its Enabled checkbox
+local ElemNest  = nil   -- the shared "Jitter" nest label of the elements
+local curElem   = 1
+local WarnLbls  = nil
+local valKey    = loadstring(VALKEY)()
+local forced    = false   -- Dirty input: set by Reset CLS and by edits of animated inputs, cleared by a bake
+local Snapshot  = nil     -- [id] = value key at the last bake (nil = never baked with this version)
+local SnapV2    = false   -- fingerprint holds only non-default values (written by the auto bake)
+local DefKey    = {}      -- [id] = value key of the input's default
+local Cur       = {}      -- [id] = current value key, as reported by NotifyChanged
+local Diff      = {}      -- [id] = true while the value differs from the snapshot
+local nDiff     = 0
+local warnOn    = nil
+local liveOn    = false
+local liveSeen  = false
+local setupDone = false   -- one check per session for a missing CLS (see SETUP_SCRIPT)
+local liveCount = 0
+local SHOW_FOR = { outline = { [1] = true, [3] = true }, border = { [2] = true, [3] = true } }   -- Appearance values
+local CondGroups = {}   -- groups whose kids depend on the element's Appearance
+
+-- one place that decides what a group may show: selected level/element, Use Jitter, Appearance
+-- (opening/closing the dropdown is left to Fusion)
+local function refreshGroup(g, time)
+	for i, k in ipairs(g.kids) do
+		local vis = g.shown
+		if vis and g.isJ and g.isJ[i] and not g.useOn then vis = false end
+		if vis and g.cond and g.cond[i] and not SHOW_FOR[g.cond[i]][g.appVal or 0] then vis = false end
+		k:SetAttrs({ IC_Visible = vis })
+	end
+end
+
+local UseInp    = {}    -- [prefix .. group] = Use Jitter checkbox living in a page's Jitter nest
+local LevelCombos = nil   -- Transform level selectors, one per level
+local JitGroups = {}    -- groups with a "Use Jitter" checkbox: { label, kids, isJ, use, shown, useOn }
+local RangeGrp  = 300   -- next IC_ControlGroup for jitter range controls
+local AllInputs = {}    -- { {inp=, id=} } for id lookup (inputs compare with ==, not as table keys)
+local IgnoreIds = {}    -- inputs that never mark the bake as outdated
+local AnimSet   = {}    -- ids animated at the last bake
+local seen      = {}    -- seen[id][time] = value, for animated inputs
+local animOn, smoothOn = false, false
+local interpSel = 1
+local fontModeUI, fontOwnUI, fontAnimUI, fontRangeUI = 0, false, false, false
+local sepAnimOn = false
+
+local function updateFontUI()
+	local on = fontModeUI ~= 0
+	if InFontList then InFontList:SetAttrs({ IC_Visible = fontModeUI >= 2 }) end
+	if InMaxFonts then InMaxFonts:SetAttrs({ IC_Visible = on }) end
+	if InFontOwnRange then InFontOwnRange:SetAttrs({ IC_Visible = on }) end
+	if InFontRS then InFontRS:SetAttrs({ IC_Visible = on and fontRangeUI }) end
+	if InFontRE then InFontRE:SetAttrs({ IC_Visible = on and fontRangeUI }) end
+	if InFontOwn then InFontOwn:SetAttrs({ IC_Visible = on }) end
+	if InFontAnim then InFontAnim:SetAttrs({ IC_Visible = on and fontOwnUI }) end
+	if InFontHold then InFontHold:SetAttrs({ IC_Visible = on and fontOwnUI and fontAnimUI }) end
+end
+
+local function updateJitterUI()
+	local smoothVis = animOn and smoothOn
+	if InHold then InHold:SetAttrs({ IC_Visible = animOn }) end
+	if InSmooth then InSmooth:SetAttrs({ IC_Visible = animOn }) end
+	if InInterp then InInterp:SetAttrs({ IC_Visible = smoothVis }) end
+	if InEaseIn then InEaseIn:SetAttrs({ IC_Visible = smoothVis and interpSel == 6 }) end
+	if InEaseOut then InEaseOut:SetAttrs({ IC_Visible = smoothVis and interpSel == 6 }) end
+	if InInterpCurve then InInterpCurve:SetAttrs({ IC_Visible = smoothVis and interpSel == 7 }) end
+	if InMakeLUT then InMakeLUT:SetAttrs({ IC_Visible = smoothVis and interpSel == 7 }) end
+	if InCurveHint then InCurveHint:SetAttrs({ IC_Visible = smoothVis and interpSel == 7 }) end
+end
+
+-- range control names (RNGCS_MidName) in white
+local function MID(name)
+	if not name then return nil end
+	return "<font color='#ffffff'>" .. name .. "</font>"
+end
+
+function Create()
+	-- page icons: names from Skins\Fusion.skin (Tools.Tabs), a wrong name crashes Resolve
+	self:RemoveControlPage("Controls")
+	self:AddControlPage("Controls", { CTID_DIB_ID = "Icons.Tools.Tabs.Text" })
+	local fuse = self
+	AllInputs, IgnoreIds = {}, {}
+	JitGroups, RangeGrp = {}, 300
+	UseInp, CondGroups = {}, {}
+
+	local function addIn(name, id, t)
+		local inp = fuse:AddInput(name, id, t)
+		AllInputs[#AllInputs + 1] = { inp = inp, id = id }
+		local d
+		if t.LINKID_DataType == "Point" then d = { t.INP_DefaultX or 0.5, t.INP_DefaultY or 0.5 }
+		elseif t.LINKID_DataType == "Text" then d = t.INP_DefaultText or ""
+		else d = t.INP_Default or 0 end
+		DefKey[id] = valKey(d)
+		return inp
+	end
+
+	local function base(t, extra)
+		t.INP_DoNotifyChanged = true
+		if extra then for k, v in pairs(extra) do t[k] = v end end
+		return t
+	end
+
+	local function slider(name, id, def, lo, hi, extra)
+		return addIn(name, id, base({
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "SliderControl",
+			INP_Default        = def,
+			INP_MinScale       = lo,
+			INP_MaxScale       = hi,
+		}, extra))
+	end
+
+	local function screw(name, id, def, lo, hi, extra)
+		return addIn(name, id, base({
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "ScrewControl",
+			INP_Default        = def,
+			INP_MinScale       = lo,
+			INP_MaxScale       = hi,
+		}, extra))
+	end
+
+	local function point(name, id, def, extra)
+		return addIn(name, id, base({
+			LINKID_DataType    = "Point",
+			INPID_InputControl = "OffsetControl",
+			INP_DefaultX       = def,
+			INP_DefaultY       = def,
+		}, extra))
+	end
+
+	local function check(name, id, def, extra)
+		return addIn(name, id, base({
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "CheckboxControl",
+			INP_Integer        = true,
+			INP_Default        = def,
+		}, extra))
+	end
+
+	local function label(name, id, numInputs, extra)
+		local t = {
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "LabelControl",
+			INP_External       = false,
+			INP_Passive        = true,
+		}
+		if numInputs then
+			t.LBLC_DropDownButton = true
+			t.LBLC_NumInputs      = numInputs
+			t.INP_Default         = 1
+		end
+		if extra then for k, v in pairs(extra) do t[k] = v end end
+		local inp = addIn(name, id, t)
+		IgnoreIds[id] = true
+		return inp
+	end
+
+	local function button(name, id, script)
+		local inp = addIn(name, id, {
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "ButtonControl",
+			INP_External       = false,
+			BTNCS_Execute      = script,
+		})
+		IgnoreIds[id] = true
+		return inp
+	end
+
+	local warnIdx = 0
+	local warns = {}
+	-- plain left-aligned label (no dropdown, full width); on every page but Controls the button only shows with it
+	local function warning(btnId, always)
+		warnIdx = warnIdx + 1
+		local txt = "<font color='#ff4040' size='+1'><b>CHANGES NOT BAKED YET!</b></font>"
+		local w = label(txt, "Warn" .. warnIdx, nil, { IC_Visible = false, IC_NoLabel = true })
+		local b = button("Bake Changes", btnId, BAKE_SCRIPT)
+		warns[#warns + 1] = w
+		if always then
+			b:SetAttrs({ IC_Visible = false })   -- shown while Auto Bake is off
+			BakeMain = b
+		else
+			b:SetAttrs({ IC_Visible = false })
+			warns[#warns + 1] = b
+		end
+		return w
+	end
+
+	local function buildGroup(grpName, prefix, chans, vis, colorGroup, first)
+		local specs = {}
+		if first then specs[1] = first end
+		local doneCtl = {}
+		local colorDone = false
+		for _, ch in ipairs(chans) do
+			if ch.color then
+				if not colorDone then
+					colorDone = true
+					for _, c2 in ipairs(chans) do
+						if c2.color then
+							specs[#specs + 1] = function()
+								return addIn(c2.name, prefix .. c2.ctl, base({
+									LINKID_DataType    = "Number",
+									INPID_InputControl = "ColorControl",
+									INP_Default        = c2.def,
+									INP_MinScale       = 0,
+									INP_MaxScale       = 1,
+									IC_ControlGroup    = colorGroup,
+									IC_ControlID       = c2.color,
+								}, { IC_Visible = vis }))
+							end
+						end
+					end
+				end
+			elseif ch.axis then
+				if not doneCtl[ch.ctl] then
+					doneCtl[ch.ctl] = true
+					local pname = ch.name:gsub(" X$", "")
+					specs[#specs + 1] = function() return point(pname, prefix .. ch.ctl, ch.def, { IC_Visible = vis }) end
+				end
+			elseif ch.screw then
+				specs[#specs + 1] = function() return screw(ch.name, prefix .. ch.ctl, ch.def, ch.lo, ch.hi,
+					{ IC_Visible = vis, INP_MinAllowed = ch.min, INP_MaxAllowed = ch.max }) end
+			elseif ch.check then
+				-- checkboxes go below the jitter section
+			elseif ch.glyphs then
+				-- symbol buttons like Text+ (Fuse buttons can't show icons), full name as tooltip
+				specs[#specs + 1] = function()
+					local t = {
+						LINKID_DataType       = "Number",
+						INPID_InputControl    = "MultiButtonControl",
+						INP_Integer           = true,
+						INP_Default           = ch.def,
+						IC_Visible            = vis,
+						MBTNC_ShowBasicButton = false,
+						MBTNC_StretchToFit    = false,
+						MBTNC_ForceButtons    = true,
+						MBTNC_ShowToolTip     = true,
+					}
+					for i, g in ipairs(ch.glyphs) do
+						t[#t + 1] = { MBTNC_AddButton = g, MBTNCS_ToolTip = ch.combo[i], MBTNCD_ButtonWidth = 0.08 }
+					end
+					return addIn(ch.name, prefix .. ch.ctl, base(t))
+				end
+			elseif ch.combo then
+				specs[#specs + 1] = function()
+					local t = {
+						LINKID_DataType    = "Number",
+						INPID_InputControl = "ComboControl",
+						INP_Integer        = true,
+						INP_Default        = ch.def,
+						IC_Visible         = vis,
+					}
+					for _, o in ipairs(ch.combo) do t[#t + 1] = { CCS_AddString = o } end
+					return addIn(ch.name, prefix .. ch.ctl, base(t))
+				end
+			else
+				specs[#specs + 1] = function() return slider(ch.name, prefix .. ch.ctl, ch.def, ch.lo, ch.hi,
+					{ IC_Visible = vis, INP_MinAllowed = ch.min, INP_MaxAllowed = ch.max, IC_Center = ch.center }) end
+			end
+		end
+		local useIdx = nil
+		local hasJit = false
+		for _, ch in ipairs(chans) do if not ch.discrete then hasJit = true end end
+		local preUse = UseInp[prefix .. grpName]
+		if hasJit then
+			if not preUse then
+				specs[#specs + 1] = function()
+					return check("Use Jitter", prefix .. grpName .. "_UseJ", 0, { IC_Visible = vis, INP_External = false })
+				end
+				useIdx = #specs
+			end
+			for _, ch in ipairs(chans) do
+				if not ch.discrete then
+					RangeGrp = RangeGrp + 1
+					local rg = RangeGrp
+					local function jitRange(name, id, cid, mid)
+						return addIn(name, id, base({
+							RNGCS_MidName      = MID(mid),
+							LINKID_DataType    = "Number",
+							INPID_InputControl = "RangeControl",
+							IC_ControlGroup    = rg,
+							IC_ControlID       = cid,
+							INP_Default        = 0,
+							INP_MinScale       = -ch.jhi,
+							INP_MaxScale       = ch.jhi,
+							IC_Visible         = false,
+						}))
+					end
+					specs[#specs + 1] = function() return jitRange("Low", prefix .. ch.key .. "_JLo", 0, ch.name) end
+					specs[#specs + 1] = function() return jitRange("High", prefix .. ch.key .. "_JHi", 1) end
+				end
+			end
+		end
+		for _, ch in ipairs(chans) do
+			if ch.check and ch.emph then
+				specs[#specs + 1] = function()
+					return addIn("Emphasis", prefix .. ch.ctl, base({
+						LINKID_DataType    = "Number",
+						INPID_InputControl = "MultiButtonControl",
+						INP_Integer        = true,
+						INP_Default        = ch.def,
+						INP_MinAllowed     = 0,
+						INP_MaxAllowed     = 1,
+						MBTNC_Type            = "Toggle",
+						MBTNC_StretchToFit    = true,
+						MBTNC_ForceButtons    = true,
+						IC_ControlGroup       = 90,
+						IC_ControlID          = ch.emph,
+						IC_Visible            = vis,
+						{ MBTNC_AddButton = ch.name, MBTNCD_ButtonWidth = 1 },
+					}))
+				end
+			elseif ch.check then
+				specs[#specs + 1] = function() return check(ch.name, prefix .. ch.ctl, ch.def, { IC_Visible = vis }) end
+			end
+		end
+
+		local closed
+		if prefix:match("^E%d+_$") then
+			closed = (grpName == "Pivot" or grpName == "Shear" or grpName == "Size" or grpName == "Rotation")
+		elseif prefix:match("^[CWL]_$") then
+			closed = (grpName == "Pivot" or grpName == "Shear" or grpName == "Size")
+		end
+		-- Size groups get their own "Uniform Size Jitter" at the end of the jitter part (shown with Use Jitter)
+		local lastJ = (grpName == "Size") and function()
+			return check("Uniform Size Jitter", prefix .. "UniformSize", 1, { IC_Visible = false })
+		end or nil
+		if lastJ then specs[#specs + 1] = lastJ end
+		local lx = { IC_Visible = vis }
+		if closed then lx.INP_Default = 0 end
+		local lbl = label(grpName, prefix .. grpName .. "Lbl", #specs, lx)
+		local kids = {}
+		local n0 = #AllInputs
+		for _, fn in ipairs(specs) do kids[#kids + 1] = fn() end
+		local g = { label = lbl, kids = kids, shown = vis, useOn = false, isJ = {} }
+		if lastJ then g.isJ[#kids] = true end
+		local condById = {}
+		for _, ch in ipairs(chans) do
+			if ch.show then
+				condById[prefix .. ch.ctl] = ch.show
+				condById[prefix .. ch.key .. "_JLo"] = ch.show
+				condById[prefix .. ch.key .. "_JHi"] = ch.show
+			end
+		end
+		for i = 1, #kids do
+			local e = AllInputs[n0 + i]
+			local id = e and e.id or ""
+			if id:match("_JLo$") or id:match("_JHi$") then g.isJ[i] = true end
+			if condById[id] then g.cond = g.cond or {}; g.cond[i] = condById[id] end
+			if id == prefix .. "Appearance" then g.appInp = kids[i] end
+		end
+		if g.cond and g.appInp then
+			g.appVal = 0
+			CondGroups[#CondGroups + 1] = g
+			refreshGroup(g, 0)
+		end
+		if useIdx then g.use = kids[useIdx] elseif hasJit then g.use = preUse end
+		if g.use then JitGroups[#JitGroups + 1] = g end
+		return g
+	end
+
+	-- "Jitter" nest with one half-width Use Jitter checkbox per group (all sets, only the selected one visible)
+	local function jitterNest(sets, groups, chanList)
+		local items = {}
+		for si, st in ipairs(sets) do
+			for _, g in ipairs(groups) do
+				local has = false
+				for _, ch in ipairs(chanList) do if ch.grp == g and not ch.discrete then has = true end end
+				if has then items[#items + 1] = { si = si, prefix = st, grp = g } end
+			end
+		end
+		local nest = label("Jitter", sets[1] .. "JitNestLbl", #items)
+		local uses = {}
+		for _, it in ipairs(items) do
+			local c = check(it.grp, it.prefix .. it.grp .. "_UseJ", 0, { IC_Visible = (it.si == 1), ICD_Width = 0.5, IC_NoLabel = true, INP_External = false })
+			UseInp[it.prefix .. it.grp] = c
+			uses[it.si] = uses[it.si] or {}
+			table.insert(uses[it.si], c)
+		end
+		return nest, uses
+	end
+
+	local function chansOf(list, grp)
+		local r = {}
+		for _, ch in ipairs(list) do if ch.grp == grp then r[#r + 1] = ch end end
+		return r
+	end
+
+	InText = addIn("Text", "Text", {
+		LINKID_DataType     = "Text",
+		INPID_InputControl  = "TextEditControl",
+		TEC_Lines           = 3,
+		LINK_Main           = 1,
+		IC_NoLabel          = true,
+		INP_DoNotifyChanged = true,
+	})
+	InLive = check("Auto Bake", "LivePreview", 1, { INP_External = false })
+	warning("Bake", true)
+	button("Import from Text+", "Import", IMPORT_SCRIPT)
+	button("Reset Styling", "ResetCLS", RESET_SCRIPT)   -- id kept for saved comps
+	addIn("Font", "T_Font", base({
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "FontFileControl",
+		IC_ControlGroup    = 60,
+		IC_ControlID       = 0,
+		INP_Level          = 1,
+		INP_DefaultText    = "Open Sans",
+	}))
+	addIn("Style", "T_Style", base({
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "FontFileControl",
+		IC_ControlGroup    = 60,
+		IC_ControlID       = 1,
+		INP_DefaultText    = "Regular",
+	}))
+	InFontJit = addIn("Font Jitter", "FontJitter", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "ComboControl",
+		INP_Integer        = true,
+		INP_Default        = 0,
+		{ CCS_AddString = "Off" },
+		{ CCS_AddString = "All Fonts" },
+		{ CCS_AddString = "Allow Only" },
+		{ CCS_AddString = "Exclude" },
+	}))
+	InFontList = addIn("Font List (one per line, optional: Font | Style | #Color)", "FontList", base({
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "TextEditControl",
+		TEC_Lines          = 4,
+		IC_Visible         = false,
+	}))
+	InMaxFonts = slider("Max Fonts (0 = all)", "MaxFonts", 10, 0, 50, { INP_Integer = true, INP_MinAllowed = 0, IC_Visible = false })
+	InFontOwnRange = check("Separate Font Range", "FontOwnRange", 0, { IC_Visible = false })
+	InFontRS = addIn("Start", "FontRangeStart", base({
+		LINKID_DataType    = "Number",
+		RNGCS_MidName      = MID("Font Range"),
+		INPID_InputControl = "RangeControl",
+		IC_ControlGroup    = 61,
+		IC_ControlID       = 0,
+		INP_MinAllowed     = 0.0,
+		INP_MaxAllowed     = 1.0,
+		INP_Default        = 0.0,
+		IC_Visible         = false,
+	}))
+	InFontRE = addIn("End", "FontRangeEnd", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "RangeControl",
+		IC_ControlGroup    = 61,
+		IC_ControlID       = 1,
+		INP_MinAllowed     = 0.0,
+		INP_MaxAllowed     = 1.0,
+		INP_Default        = 1.0,
+		IC_Visible         = false,
+	}))
+	InFontOwn  = check("Separate Font Timing", "FontOwnTiming", 0, { IC_Visible = false })
+	InFontAnim = check("Animate Font Jitter", "FontAnimate", 0, { IC_Visible = false })
+	InFontHold = slider("Font Every Nth Frame", "FontHold", 6, 1, 30, { INP_Integer = true, INP_MinAllowed = 1, IC_Visible = false })
+	buildGroup("Text", "T_", D.TX_CH, true, nil)
+
+	self:AddControlPage("Transform", { CTID_DIB_ID = "Icons.Tools.Tabs.Transform" })
+	warning("Bake3")
+	-- level selector: one copy at the top of each level's Transform group, always showing its own level
+	LevelCombos = {}
+	local function levelCombo(li)
+		return function()
+			local c = addIn("Transform", li == 1 and "TransformLevel" or ("TransformLevel" .. li), {
+				LINKID_DataType     = "Number",
+				INPID_InputControl  = "ComboControl",
+				INP_Integer         = true,
+				INP_Default         = li - 1,
+				INP_DoNotifyChanged = true,
+				INP_External        = false,
+				IC_Visible          = (li == 1),
+				{ CCS_AddString = "Characters" },
+				{ CCS_AddString = "Words" },
+				{ CCS_AddString = "Lines" },
+			})
+			LevelCombos[li] = c
+			return c
+		end
+	end
+
+	local lvlPre = {}
+	for li, L in ipairs(D.TR_LEVELS) do lvlPre[li] = L.key .. "_" end
+	local trNest, trUses = jitterNest(lvlPre, D.TR_GROUPS, D.TR_CH)
+
+	local lvl = {}
+	for li, L in ipairs(D.TR_LEVELS) do
+		local vis = (li == 1)
+		lvl[li] = { groups = {}, singles = {}, nest = trNest, uses = trUses[li] or {} }
+		for _, g in ipairs(D.TR_GROUPS) do
+			lvl[li].groups[#lvl[li].groups + 1] = buildGroup(g, L.key .. "_", chansOf(D.TR_CH, g), vis, nil,
+				g == D.TR_GROUPS[1] and levelCombo(li) or nil)
+		end
+	end
+
+	self:AddControlPage("Styling", { CTID_DIB_ID = "Icons.Tools.Tabs.Style" })
+	warning("Bake4")
+	InElement = addIn("Select Element", "SelectElement", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "MultiButtonControl",
+		INP_Integer         = true,
+		INP_Default         = 0,
+		INP_DoNotifyChanged = true,
+		INP_External        = false,
+		MBTNC_StretchToFit  = true,
+		MBTNC_ForceButtons  = true,
+		{ MBTNC_AddButton = "1", MBTNCD_ButtonWidth = 1 / 8 }, { MBTNC_AddButton = "2" }, { MBTNC_AddButton = "3" }, { MBTNC_AddButton = "4" },
+		{ MBTNC_AddButton = "5" }, { MBTNC_AddButton = "6" }, { MBTNC_AddButton = "7" }, { MBTNC_AddButton = "8" },
+	})
+
+	local enIn = {}
+	for e = 1, D.ELEMENTS do
+		enIn[e] = check("Enabled", "E" .. e .. "_Enabled", (e == 1) and 1 or 0, { IC_Visible = (e == 1) })
+		ElemEnIn[e] = enIn[e]
+	end
+
+	local elPre = {}
+	for e = 1, D.ELEMENTS do elPre[e] = "E" .. e .. "_" end
+	local stNest, stUses = jitterNest(elPre, D.ST_GROUPS, D.ST_CH)
+	ElemNest = stNest
+
+	local function perCombo(name, id, vis, withNone)
+		local t = {
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "ComboControl",
+			INP_Integer        = true,
+			INP_Default        = 0,
+			{ CCS_AddString = "Characters" },
+			{ CCS_AddString = "Words" },
+			{ CCS_AddString = "Lines" },
+		}
+		if withNone then t[#t + 1] = { CCS_AddString = "None" } end   -- 3: no delay, all letters at the same time
+		return addIn(name, id, base(t, { IC_Visible = vis }))
+	end
+
+	local elm = {}
+	for e = 1, D.ELEMENTS do
+		local vis = (e == 1)
+		elm[e] = { groups = {}, singles = {}, nest = stNest, uses = stUses[e] or {} }
+		elm[e].singles[1] = enIn[e]
+		-- Words/Lines: all characters of a word (line) share one random value / one delay step
+		elm[e].singles[2] = perCombo("Jitter Per", "E" .. e .. "_JitterPer", vis)
+		elm[e].singles[3] = perCombo("Delay Per", "E" .. e .. "_DelayPer", vis, true)
+		for _, g in ipairs(D.ST_GROUPS) do
+			elm[e].groups[#elm[e].groups + 1] = buildGroup(g, "E" .. e .. "_", chansOf(D.ST_CH, g), vis, 10 + e)
+		end
+	end
+
+	self:AddControlPage("Timing", { CTID_DIB_ID = "Icons.Tools.Tabs.Time" })
+	warning("Bake2")
+
+	label("Timing", "TimingLbl", 3)
+	slider("Delay", "Delay", 0, 0, 10)
+	InOrder = addIn("Order", "Order", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "ComboControl",
+		INP_Integer        = true,
+		INP_Default        = 0,
+		{ CCS_AddString = "Left to Right" },
+		{ CCS_AddString = "Right to Left" },
+		{ CCS_AddString = "Inside Out" },
+		{ CCS_AddString = "Outside In" },
+		{ CCS_AddString = "Random" },
+		{ CCS_AddString = "Manual Curve" },
+	}))
+	InOrderCurve = slider("Order Curve", "OrderCurve", 0, 0, 10, { IC_Visible = false })
+	label("Selection", "SelectionLbl", 6)
+	InSelMode = addIn("Selection", "SelectionMode", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "ComboControl",
+		INP_Integer        = true,
+		INP_Default        = 0,
+		{ CCS_AddString = "Range" },
+		{ CCS_AddString = "Manual" },
+	}))
+	InRangeS = addIn("Start", "RangeStart", base({
+		LINKID_DataType    = "Number",
+		RNGCS_MidName      = MID("Range"),
+		INPID_InputControl = "RangeControl",
+		IC_ControlGroup    = 1,
+		IC_ControlID       = 0,
+		INP_MinAllowed     = 0.0,
+		INP_MaxAllowed     = 1.0,
+		INP_Default        = 0.0,
+	}))
+	InRangeE = addIn("End", "RangeEnd", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "RangeControl",
+		IC_ControlGroup    = 1,
+		IC_ControlID       = 1,
+		INP_MinAllowed     = 0.0,
+		INP_MaxAllowed     = 1.0,
+		INP_Default        = 1.0,
+	}))
+	check("Invert Selection", "InvertRange", 0)
+	InManual = slider("Manual Selection", "ManualSelect", 1, 0, 1, { IC_Visible = false, INP_Integer = true, INP_MinAllowed = 0, INP_MaxAllowed = 1 })
+	InRangeSoft = slider("Range Softness", "RangeSoftness", 0, 0, 10, { INP_MinAllowed = 0, INP_Integer = true })   -- in characters (words/lines in those modes)
+
+	label("Jitter", "JitterLbl", 10)
+	slider("Seed", "Seed", 0, 0, 1000, { INP_Integer = true })
+	InAnimJ  = check("Animate Jitter", "AnimateJitter", 0, { ICD_Width = 0.5, IC_NoLabel = true })
+	InSmooth = check("Smooth", "Smooth", 0, { ICD_Width = 0.5, IC_NoLabel = true, IC_Visible = false })
+	InHold   = slider("Every Nth Frame", "HoldFrames", 2, 1, 30, { INP_Integer = true, INP_MinAllowed = 1, IC_Visible = false })
+	InInterp = addIn("Interpolation", "Interpolation", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "ComboControl",
+		INP_Integer        = true,
+		INP_Default        = 1,
+		IC_Visible         = false,
+		{ CCS_AddString = "Linear" },
+		{ CCS_AddString = "Ease In/Out" },
+		{ CCS_AddString = "Ease In" },
+		{ CCS_AddString = "Ease Out" },
+		{ CCS_AddString = "Smoother" },
+		{ CCS_AddString = "Sine" },
+		{ CCS_AddString = "Custom (Ease In/Out)" },
+		{ CCS_AddString = "Manual Curve" },
+	}))
+	InEaseIn  = slider("Ease In",  "EaseIn",  50, 0, 100, { IC_Visible = false, INP_MinAllowed = 0, INP_MaxAllowed = 100 })
+	InEaseOut = slider("Ease Out", "EaseOut", 50, 0, 100, { IC_Visible = false, INP_MinAllowed = 0, INP_MaxAllowed = 100 })
+	InInterpCurve = addIn("Easing Curve", "InterpLUT", {
+		LINKID_DataType     = "LookUpTable",
+		INPID_InputControl  = "SplineControl",
+		IC_ControlGroup     = 50,
+		IC_ControlID        = 0,
+		INP_MinScale        = 0,
+		INP_MaxScale        = 1,
+		INP_Required        = false,
+		INP_DoNotifyChanged = true,
+		IC_Visible          = false,
+	})
+	InMakeLUT = button("Create Easing Curve", "MakeLUT", MAKELUT_SCRIPT)
+	InMakeLUT:SetAttrs({ IC_Visible = false })
+	InCurveHint = label("Edit the curve in the Spline panel for now", "CurveHint", nil, { IC_Visible = false })
+
+	label("Per Group", "PerGroupLbl", 18, { INP_Default = 0 })
+	InSepSeeds  = check("Seeds",     "SeparateSeeds",  0, { ICD_Width = 1 / 3, IC_NoLabel = true })
+	InSepRanges = check("Ranges",    "SeparateRanges", 0, { ICD_Width = 1 / 3, IC_NoLabel = true })
+	InSepAnim   = check("Animation", "SeparateAnim",   0, { ICD_Width = 1 / 3, IC_NoLabel = true })
+	InSeedText = slider("Text Seed", "SeedText", 0, 0, 1000, { INP_Integer = true, IC_Visible = false })
+	InSeedTr   = slider("Transform Seed", "SeedTransform", 0, 0, 1000, { INP_Integer = true, IC_Visible = false })
+	InSeedSt   = slider("Styling Seed", "SeedStyling", 0, 0, 1000, { INP_Integer = true, IC_Visible = false })
+
+	SepRangeUI = {}
+	for gi, g in ipairs({ "Text", "Transform", "Styling" }) do
+		SepRangeUI[#SepRangeUI + 1] = addIn("Start", g .. "RangeStart", base({
+			LINKID_DataType    = "Number",
+			RNGCS_MidName      = MID(g .. " Range"),
+			INPID_InputControl = "RangeControl",
+			IC_ControlGroup    = 70 + gi,
+			IC_ControlID       = 0,
+			INP_MinAllowed     = 0.0,
+			INP_MaxAllowed     = 1.0,
+			INP_Default        = 0.0,
+			IC_Visible         = false,
+		}))
+		SepRangeUI[#SepRangeUI + 1] = addIn("End", g .. "RangeEnd", base({
+			LINKID_DataType    = "Number",
+			INPID_InputControl = "RangeControl",
+			IC_ControlGroup    = 70 + gi,
+			IC_ControlID       = 1,
+			INP_MinAllowed     = 0.0,
+			INP_MaxAllowed     = 1.0,
+			INP_Default        = 1.0,
+			IC_Visible         = false,
+		}))
+	end
+
+	SepAnimUI = {}
+	for _, g in ipairs({ "Text", "Transform", "Styling" }) do
+		local a = check(g .. " Animate Jitter", g .. "Animate", 0, { IC_Visible = false })
+		local h = slider(g .. " Every Nth Frame", g .. "Hold", 2, 1, 30, { INP_Integer = true, INP_MinAllowed = 1, IC_Visible = false })
+		SepAnimUI[#SepAnimUI + 1] = { anim = a, hold = h, on = false }
+	end
+
+	label("Bake Range", "BakeRangeLbl", 3, { INP_Default = 0 })
+	InUseRR = check("Use Render Range", "UseRenderRange", 1)
+	InBakeS = addIn("Start", "BakeStart", base({
+		LINKID_DataType    = "Number",
+		RNGCS_MidName      = MID("Frames"),
+		INPID_InputControl = "RangeControl",
+		IC_ControlGroup    = 80,
+		IC_ControlID       = 0,
+		INP_Integer        = true,
+		INP_MinScale       = 0,
+		INP_MaxScale       = 100,
+		INP_Default        = 0,
+		IC_Visible         = false,
+	}))
+	InBakeE = addIn("End", "BakeEnd", base({
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "RangeControl",
+		IC_ControlGroup    = 80,
+		IC_ControlID       = 1,
+		INP_Integer        = true,
+		INP_MinScale       = 0,
+		INP_MaxScale       = 100,
+		INP_Default        = 100,
+		IC_Visible         = false,
+	}))
+
+	InCaptured = addIn("Captured", "Captured", {
+		LINKID_DataType    = "Number",
+		INPID_InputControl = "CheckboxControl",
+		INP_Integer        = true,
+		INP_Default        = 0,
+		IC_Visible         = false,
+		INP_External       = false,
+		INP_DoNotifyChanged = true,
+	})
+	addIn("InheritData", "InheritData", {
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "TextEditControl",
+		IC_Visible         = false,
+		INP_External       = false,
+		INP_DoNotifyChanged = true,
+	})
+
+	addIn("CurveData", "CurveData", {
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "TextEditControl",
+		IC_Visible         = false,
+		INP_External       = false,
+	})
+	InAnimList = addIn("AnimList", "AnimList", {
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "TextEditControl",
+		IC_Visible         = false,
+		INP_External       = false,
+		INP_DoNotifyChanged = true,
+	})
+	InBaked = addIn("BakedState", "BakedState", {
+		LINKID_DataType    = "Text",
+		INPID_InputControl = "TextEditControl",
+		IC_Visible         = false,
+		INP_External       = false,
+		INP_DoNotifyChanged = true,
+	})
+	InLiveTick = addIn("LiveTick", "LiveTick", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "SliderControl",
+		INP_Default         = 0,
+		IC_Visible          = false,
+		INP_External        = false,
+		INPS_ExecuteOnChange = LIVE_SCRIPT,
+	})
+	InSetupTick = addIn("SetupTick", "SetupTick", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "SliderControl",
+		INP_Default         = 0,
+		IC_Visible          = false,
+		INP_External        = false,
+		INPS_ExecuteOnChange = SETUP_SCRIPT,
+	})
+	addIn("LiveDone", "LiveDone", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "SliderControl",
+		INP_Default         = -1,
+		IC_Visible          = false,
+		INP_External        = false,
+	})
+	for _, id in ipairs({ "TransformLevel", "TransformLevel2", "TransformLevel3", "SelectElement", "Captured", "BakedState", "LivePreview", "LiveTick", "LiveDone",
+	                      "SetupTick", "InheritData", "AnimList", "Dirty", "CurveData", "InterpLUT" }) do
+		IgnoreIds[id] = true
+	end
+
+	OutText = self:AddOutput("Output", "Output", {
+		LINKID_DataType = "Text",
+		LINK_Main       = 1,
+	})
+
+	InDirty = addIn("Dirty", "Dirty", {
+		LINKID_DataType     = "Number",
+		INPID_InputControl  = "CheckboxControl",
+		INP_Integer         = true,
+		INP_Default         = 0,
+		IC_Visible          = false,
+		INP_External        = false,
+		INP_DoNotifyChanged = true,
+	})
+
+	LevelUI  = lvl
+	ElemUI   = elm
+	WarnLbls = warns
+end
+
+local function showSet(set, show, time)
+	for _, g in ipairs(set.groups) do
+		g.label:SetAttrs({ IC_Visible = show })
+		g.shown = show
+		refreshGroup(g, time)
+	end
+	for _, s in ipairs(set.singles) do s:SetAttrs({ IC_Visible = show }) end
+	if set.uses then
+		for _, c in ipairs(set.uses) do c:SetAttrs({ IC_Visible = show }) end
+	end
+end
+
+local function refreshElems(time)
+	if not ElemUI then return end
+	for e, set in pairs(ElemUI) do
+		local sel = (e == curElem)
+		showSet(set, sel and ElemOn[e] == true, time)
+		set.singles[1]:SetAttrs({ IC_Visible = sel })   -- Enabled stays visible for the selected element
+	end
+	if ElemNest then ElemNest:SetAttrs({ IC_Visible = ElemOn[curElem] == true }) end
+end
+
+local function setWarn(on)
+	if not WarnLbls then return end
+	for _, w in ipairs(WarnLbls) do w:SetAttrs({ IC_Visible = on }) end
+end
+
+local IdCache = {}
+local function idOf(inp)
+	local key = tostring(inp)
+	local hit = IdCache[key]
+	if hit and hit.inp == inp then return hit.id end
+	for _, e in ipairs(AllInputs) do
+		if e.inp == inp then
+			IdCache[key] = e
+			return e.id
+		end
+	end
+	return nil
+end
+
+local function paramKey(param)
+	local okP, pt = pcall(function() return string.format("%.6f,%.6f", param.X, param.Y) end)
+	if okP then return pt end
+	local okV, v = pcall(function() return param.Value end)
+	if okV and type(v) == "number" then return string.format("%.6f", v) end
+	if okV and v ~= nil then return tostring(v) end
+	return "?"
+end
+
+local function plainValue(param)
+	local okP, x, y = pcall(function() return param.X, param.Y end)
+	if okP and type(x) == "number" and type(y) == "number" then return { x, y } end
+	local okV, v = pcall(function() return param.Value end)
+	if okV then return v end
+	return nil
+end
+
+-- a static value differs from the last bake; without a snapshot (never baked) every value counts
+local function isDiff(id)
+	if AnimSet[id] or Cur[id] == nil then return false end
+	if not Snapshot then return true end
+	local want = Snapshot[id]
+	if want == nil and SnapV2 then want = DefKey[id] end   -- v2 fingerprints leave out default values
+	return want ~= Cur[id]
+end
+
+local function setDiff(id, d)
+	if d and not Diff[id] then Diff[id] = true; nDiff = nDiff + 1
+	elseif not d and Diff[id] then Diff[id] = nil; nDiff = nDiff - 1 end
+end
+
+local function recomputeDiff()
+	Diff, nDiff = {}, 0
+	for id in pairs(Cur) do setDiff(id, isDiff(id)) end
+end
+
+local function refreshWarn()
+	-- with Auto Bake on, every change is baked right away: no warning
+	local on = (forced or nDiff > 0) and not liveOn
+	if on ~= warnOn then
+		warnOn = on
+		setWarn(on)
+	end
+end
+
+-- auto bake: nudge the hidden LiveTick input; its ExecuteOnChange script runs the full bake
+local function liveTick(time)
+	if not liveOn or not InLiveTick then return end
+	liveCount = liveCount + 1
+	pcall(function() InLiveTick:SetSource(Number(liveCount), time, 0) end)
+end
+
+-- stored in the Dirty input so it survives saving
+local function forceDirty(time)
+	if forced then return end
+	forced = true
+	refreshWarn()
+	pcall(function() InDirty:SetSource(Number(1), time, 0) end)
+end
+
+function NotifyChanged(inp, param, time)
+	if inp == nil or param == nil then return end
+
+	-- a tool that was never baked (new, or not set up yet): check once whether it needs a CLS.
+	-- The script runs after this notification, when Fusion has connected the new modifier.
+	if not setupDone and InCaptured and inp == InCaptured then
+		setupDone = true
+		if param.Value ~= 1 and InSetupTick then
+			pcall(function() InSetupTick:SetSource(Number(os.time() % 100000 + os.clock()), time, 0) end)
+		end
+	end
+
+	if InDirty and inp == InDirty then
+		forced = (param.Value == 1)
+		if not forced then seen = {} end
+		refreshWarn()
+		return
+	end
+
+	if InLive and inp == InLive then
+		local on = (param.Value == 1)
+		-- the first report is the saved state while loading: never overwrite a finished bake on open
+		if liveSeen and on and not liveOn then liveOn = true; liveTick(time) end
+		liveOn, liveSeen = on, true
+		if BakeMain then BakeMain:SetAttrs({ IC_Visible = not on }) end
+		refreshWarn()
+		return
+	end
+
+	if InBaked and inp == InBaked then
+		local str = param.Value
+		if type(str) == "string" and str ~= "" then
+			Snapshot = {}
+			for id, k in str:gmatch("([^=;]+)=([^;]*)") do Snapshot[id] = k end
+			SnapV2 = (Snapshot.v2 == "1")
+		else
+			Snapshot, SnapV2 = nil, false
+		end
+		recomputeDiff()
+		refreshWarn()
+		return
+	end
+
+	if InAnimList and inp == InAnimList then
+		AnimSet = {}
+		local str = param.Value
+		if type(str) == "string" then
+			for id in str:gmatch("[^;]+") do AnimSet[id] = true end
+		end
+		seen = {}
+		recomputeDiff()
+		refreshWarn()
+		return
+	end
+
+	if LevelCombos and LevelUI then
+		for li, c in pairs(LevelCombos) do
+			if inp == c then
+				local sel = math.floor(param.Value + 0.5) + 1
+				if sel ~= li then
+					for lj, set in pairs(LevelUI) do showSet(set, lj == sel, time) end
+					pcall(function() c:SetSource(Number(li - 1), time, 0) end)   -- back to its own level
+				end
+				return
+			end
+		end
+	end
+
+	if InElement and inp == InElement and ElemUI then
+		curElem = math.floor(param.Value + 0.5) + 1
+		refreshElems(time)
+		return
+	end
+
+	-- compare with == (Fusion can hand over a different proxy object for the same input,
+	-- so the input itself cannot be used as a table key)
+	local en = nil
+	for e, ei in ipairs(ElemEnIn) do
+		if inp == ei then en = e; break end
+	end
+	if en then
+		local on = (param.Value == 1)
+		if ElemOn[en] ~= on then
+			ElemOn[en] = on
+			if en == curElem then refreshElems(time) end
+		end
+		-- no return: Enabled is a normal value (warning / Auto Bake)
+	end
+
+	if InAnimJ and inp == InAnimJ then
+		animOn = (param.Value == 1); updateJitterUI()
+	end
+	if InSmooth and inp == InSmooth then
+		smoothOn = (param.Value == 1); updateJitterUI()
+	end
+	if InInterp and inp == InInterp then
+		interpSel = math.floor(param.Value + 0.5); updateJitterUI()
+	end
+	if InOrder and inp == InOrder and InOrderCurve then
+		InOrderCurve:SetAttrs({ IC_Visible = math.floor(param.Value + 0.5) == 5 })
+	end
+
+	if InSelMode and inp == InSelMode then
+		local manual = (param.Value == 1)
+		if InRangeS then InRangeS:SetAttrs({ IC_Visible = not manual }) end
+		if InRangeE then InRangeE:SetAttrs({ IC_Visible = not manual }) end
+		if InRangeSoft then InRangeSoft:SetAttrs({ IC_Visible = not manual }) end
+		if InManual then InManual:SetAttrs({ IC_Visible = manual }) end
+	end
+
+	if InFontJit and inp == InFontJit and InFontList then
+		fontModeUI = math.floor(param.Value + 0.5); updateFontUI()
+	end
+	if InFontOwnRange and inp == InFontOwnRange then
+		fontRangeUI = (param.Value == 1); updateFontUI()
+	end
+	if InFontOwn and inp == InFontOwn then
+		fontOwnUI = (param.Value == 1); updateFontUI()
+	end
+	if InFontAnim and inp == InFontAnim then
+		fontAnimUI = (param.Value == 1); updateFontUI()
+	end
+
+	if InSepRanges and inp == InSepRanges and SepRangeUI then
+		local on = (param.Value == 1)
+		for _, x in ipairs(SepRangeUI) do x:SetAttrs({ IC_Visible = on }) end
+	end
+
+	if InSepAnim and inp == InSepAnim and SepAnimUI then
+		sepAnimOn = (param.Value == 1)
+		for _, g in ipairs(SepAnimUI) do
+			g.anim:SetAttrs({ IC_Visible = sepAnimOn })
+			g.hold:SetAttrs({ IC_Visible = sepAnimOn and g.on })
+		end
+	end
+	if SepAnimUI then
+		for _, g in ipairs(SepAnimUI) do
+			if inp == g.anim then
+				g.on = (param.Value == 1)
+				g.hold:SetAttrs({ IC_Visible = sepAnimOn and g.on })
+			end
+		end
+	end
+
+	if InUseRR and inp == InUseRR then
+		local own = (param.Value ~= 1)
+		InBakeS:SetAttrs({ IC_Visible = own })
+		InBakeE:SetAttrs({ IC_Visible = own })
+	end
+
+	if InSepSeeds and inp == InSepSeeds then
+		local on = (param.Value == 1)
+		for _, x in ipairs({ InSeedText, InSeedTr, InSeedSt }) do x:SetAttrs({ IC_Visible = on }) end
+	end
+
+	for _, g in ipairs(JitGroups) do
+		if inp == g.use then
+			g.useOn = (param.Value == 1)
+			refreshGroup(g, time)
+			break
+		end
+	end
+	for _, g in ipairs(CondGroups) do
+		if inp == g.appInp then
+			g.appVal = math.floor(param.Value + 0.5)
+			refreshGroup(g, time)
+			break
+		end
+	end
+
+	local id = idOf(inp)
+	if id == nil or IgnoreIds[id] then return end
+
+	-- animated inputs: only a changed value at an already seen time counts (playback is not a change)
+	if AnimSet[id] then
+		local t = string.format("%.3f", time)
+		local v = paramKey(param)
+		seen[id] = seen[id] or {}
+		local prev = seen[id][t]
+		seen[id][t] = v
+		if prev == nil or prev == v then return end
+		forceDirty(time)
+		liveTick(time)
+		return
+	end
+
+	local old = Cur[id]
+	Cur[id] = valKey(plainValue(param))
+	setDiff(id, isDiff(id))
+	refreshWarn()
+	-- a real edit (not the first report while loading) triggers the auto bake
+	if old ~= nil and old ~= Cur[id] then liveTick(time) end
+end
+
+function SetSource(out, param, time)
+	if out == OutText then
+		InText:SetSource(param:Copy(), time)
+	end
+end
+
+function Process(req)
+	local src = InText:GetValue(req).Value or ""
+	OutText:Set(req, Text(src))
+end
