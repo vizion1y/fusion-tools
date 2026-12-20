@@ -7,19 +7,33 @@ Copy the files into the matching folder in
 
 ## Fuses
 
-- **Text Jitter** – jitters characters, words or lines of a text.
-- **Text Scramble Range** – scrambles the characters inside a range of a text.
-- **Retime Modifier** – turns a speed value into a frame number for retiming.
-- **Time Streche Subframe** – retimes with subframe (fractional) source times.
+### Text Jitter
+Randomizes the characters, words or lines of a text: offset, rotation, pivot, shear and size, each with its own jitter amount.
+Apply it with right-click on the Text field → **Modify With → Text Jitter**.
+
+### Text Scramble Range
+Scrambles the characters inside a range of a text, or everything outside it. Choose the character set, how many characters get scrambled, and whether spaces, punctuation and letter case stay as they are. Can re-roll over time.
+
+### Retime Modifier
+Turns a speed value into a frame number for retiming.
+
+### Time Streche Subframe
+Retimes with subframe (fractional) source times.
 
 ## Scripts (Comp)
 
-- **Polyline Morph** – morphs through the selected polygons, even with different point counts.
-- **Recenter Polygon** – moves a polygon's center to the middle of the shape without moving the shape.
-- **Normalize Splines** – toggles the selected tools' animation curves to 0–1 in the Spline Editor.
+### Polyline Morph
+Select two or more Polygons or sPolygons and run it. Creates a new shape that morphs through all of them in node order, even when they have different point counts.
+
+### Recenter Polygon
+Moves a polygon's center to the middle of the shape without moving the shape. Works on animated shapes too.
+
+### Normalize Splines
+Toggles the selected tools' animation curves to 0–1 in the Spline Editor, so curves with different ranges can be compared. Run it again to restore them before rendering.
 
 ## Defaults
 
-- **PolylineMask_Polygon / sPolygon_sPolygon** – adds a Recenter button to Polygon and sPolygon nodes. Needs Recenter Polygon.
+### PolylineMask_Polygon / sPolygon_sPolygon
+Adds a **Recenter** button to every new Polygon and sPolygon node. Needs Recenter Polygon.
 
 MIT license.
