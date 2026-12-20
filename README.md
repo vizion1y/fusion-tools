@@ -18,7 +18,7 @@ Scrambles the characters inside a range of a text, or everything outside it. Cho
 Keyframable speed control for TimeStretcher's Source Time (1 = normal, 2 = double, −1 = reverse, 0 = freeze), so you keep TimeStretcher's optical flow.
 Apply it with right-click on Source Time → **Modify With → TimeSpeedModifier**.
 
-### Time Streche Subframe
+### Time Strecher Subframe
 Retimes with subframe (fractional) source times.
 
 ## Scripts (Comp)
