@@ -25,7 +25,7 @@ Text modifier that scrambles the characters inside a selectable range (or outsid
 Number modifier (`TimeSpeedModifier`) that turns a **Speed** value into a running frame number: it adds up the speed of every frame since the comp start. Put it on a Time Stretcher's Source Time to animate playback speed instead of the source frame.
 
 ### Time Streche Subframe
-Shows up as **Subframe Time Stretcher**. Works like Time Stretcher but requests fractional (subframe) source times instead of rounding them.
+Shows up as **Subframe Time Stretcher**. Retimes the input with a **Source Time** value and keeps fractional (subframe) times instead of rounding them to whole frames.
 
 ## Scripts → `Scripts/Comp/`
 Run from **Workspace → Scripts → Comp** in the Fusion page.
@@ -37,7 +37,7 @@ Select any number of Polygon masks or sPolygons (all the same type). Creates `<F
 Select Polygon masks or sPolygons and run. Moves each shape's Center to the middle of the shape and shifts the points the other way, so nothing moves on screen. Works with animated shapes and animated Center. Settings: `bbox` or `centroid` as the middle.
 
 ### Normalize Splines
-Toggles the animation curves of the selected tools to 0–1 in the Spline Editor (like *Normalize* in After Effects). Run again to restore; with nothing selected, it restores all. While normalized, the comp renders wrong values, so always restore before rendering.
+Toggles the animation curves of the selected tools to 0–1 in the Spline Editor. Run again to restore; with nothing selected, it restores all. While normalized, the comp renders wrong values, so always restore before rendering.
 
 ## Defaults → `Defaults/`
 `PolylineMask_Polygon.setting` and `sPolygon_sPolygon.setting` add a **Recenter** button to the controls of every new Polygon and sPolygon node.
