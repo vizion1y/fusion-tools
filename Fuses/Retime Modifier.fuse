@@ -22,12 +22,23 @@ function Create()
 end
 
 function Process(req)
-    local gs = self.Comp.GlobalStart
-    local f  = gs
+    local gs    = self.Comp.GlobalStart
+    local t     = req.Time
+    local whole = math.floor(t)
+    local f     = gs
 
-    for i = gs, req.Time - 1 do
+    -- whole frames: add the speed of every frame before this one
+    for i = gs, whole - 1 do
         f = f + InSpeed:GetSource(i, REQF_SecondaryTime).Value
     end
 
+    -- subframe requests (optical flow, motion blur): add the partial step,
+    -- otherwise t = 10.5 returns the same value as t = 10 and the curve steps
+    local frac = t - whole
+    if frac > 0 then
+        f = f + frac * InSpeed:GetSource(whole, REQF_SecondaryTime).Value
+    end
+
     OutValue:Set(req, Number(f))
+    collectgarbage()
 end
