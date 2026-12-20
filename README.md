@@ -15,8 +15,8 @@ Restart Resolve after copying.
 ## Fuses → `Fuses/`
 
 ### Text Jitter
-Text modifier that jitters characters, words or lines (offset, rotation, pivot, shear, size) and bakes the result into Character Level Styling.
-Setup: `Text+` → `Character Level Styling` → put Text Jitter on the CLS **Text** field. With Auto Bake on (default), every change is baked right away. Turn it off to bake manually with **Bake Changes**.
+Text modifier that jitters characters, words or lines (offset, rotation, pivot, shear, size).
+Setup: right-click the **Text** field of a Text+ (or Text 3D, or another text modifier) → **Modify With → Text Jitter**. It adds its own Character Level Styling node (named `DoNotEdit`) and bakes the jitter into it, so don't style that node by hand. With Auto Bake on (default), every change is baked right away. Turn it off to bake manually with **Bake Changes**.
 
 ### Text Scramble Range
 Text modifier that scrambles the characters inside a selectable range (or outside it with **Invert Range**). Options: amount, character sets (incl. custom), keep spaces/punctuation, match case, animate with hold frames, seed.
