@@ -15,7 +15,8 @@ Apply it with right-click on the Text field → **Modify With → Text Jitter**.
 Scrambles the characters inside a range of a text, or everything outside it. Choose the character set, how many characters get scrambled, and whether spaces, punctuation and letter case stay as they are. Can re-roll over time.
 
 ### Retime Modifier
-Turns a speed value into a frame number for retiming.
+Keyframable speed control for TimeStretcher's Source Time (1 = normal, 2 = double, −1 = reverse, 0 = freeze), so you keep TimeStretcher's optical flow.
+Apply it with right-click on Source Time → **Modify With → TimeSpeedModifier**.
 
 ### Time Streche Subframe
 Retimes with subframe (fractional) source times.
