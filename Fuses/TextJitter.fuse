@@ -7,7 +7,6 @@
 ]]
 
 FuRegisterClass("TextJitter", CT_Modifier, {
-	REGS_Category        = "Fuses",
 	REGS_OpIconString    = "TJ",
 	REGS_OpDescription   = "Text Jitter (bakes into Character Level Styling)",
 	REGS_Name            = "Text Jitter",
