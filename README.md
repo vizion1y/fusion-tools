@@ -32,6 +32,17 @@ Moves a polygon's center to the middle of the shape without moving the shape. Wo
 ### Normalize Splines
 Toggles the selected tools' animation curves to 0–1 in the Spline Editor, so curves with different ranges can be compared. Run it again to restore them before rendering.
 
+### Text to Shape
+Turns the selected Text+ or sText into editable shapes, one set of nodes per letter. The curves come straight from the font file, so nothing is traced. Fills, outlines, borders, character styling, kerning and transforms are converted too. Your text node stays as it is, and the shapes are frozen at the current frame.
+Select a Text+ or sText and run **Workspace → Scripts → Comp → Text to Shape**. Long texts create many nodes and can take a minute.
+
+Windows only for now. Tested in DaVinci Resolve Studio 21.1.1. Known limits:
+- Softness isn't converted, so soft shadows and glows get hard edges.
+- Gradient and image fills become a solid color.
+- Outlines with sharp corners can get longer spikes than in Text+ on pointed letters such as M, W and A.
+- Dashes on borders can sit about a pixel off.
+- See-through letter boxes with a lowered Alpha can look different where they overlap other parts. Lowering Opacity instead matches.
+
 ## Defaults
 
 ### PolylineMask_Polygon / sPolygon_sPolygon
