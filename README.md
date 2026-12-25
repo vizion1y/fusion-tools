@@ -101,7 +101,7 @@ Puts easing presets as buttons into Fusion's Spline panel. Check a curve in the 
 
 [Preset-Buttons.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Preset-Buttons.zip) has the two files it needs, `preset_buttons.py` and `preset-buttons.scriptlib`. Both go into `Scripts`. In Resolve, set **Preferences → System → General → External scripting using** to **Local**, then restart.
 
-The buttons sit in the panel's list. To put them in the row below the curves instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `preset_buttons.py`, which you can also set by hand.
+The buttons sit [in the panel's list](https://github.com/user-attachments/assets/2ad5e261-42dc-4d5d-af56-c5aa4edeaea4). To put them [in the row below the curves](https://github.com/user-attachments/assets/f3081a2c-338e-4934-b996-866f2179310b) instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `preset_buttons.py`, which you can also set by hand.
 
 Windows and Resolve Studio only. It relies on undocumented parts of Fusion and has only been run in DaVinci Resolve Studio 21.1.1 on one PC, so save your work and try it in an empty project first, also after a Resolve update.
 
