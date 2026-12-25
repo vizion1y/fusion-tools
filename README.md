@@ -1,4 +1,4 @@
-# Fusion Tools by vizion1y
+# Fusion Tools by vizion1y - coded with Claude
 
 Fuses, scripts and node defaults for Fusion.
 
@@ -42,6 +42,24 @@ Windows only for now. Tested in DaVinci Resolve Studio 21.1.1. Known limits:
 - Outlines with sharp corners can get longer spikes than in Text+ on pointed letters such as M, W and A.
 - Dashes on borders can sit about a pixel off.
 - See-through letter boxes with a lowered Alpha can look different where they overlap other parts. Lowering Opacity instead matches.
+
+## Tether
+
+Links nodes into groups, so you can animate them together. Alt+click a linked node to select its whole group with Combine Selected Tools switched on. Combine switches off again when you select something else.
+
+- **Alt+L** in the node view links the selected nodes, or unlinks them if they're already one group.
+- **Workspace → Scripts → Comp** has the same actions as Tether scripts, plus Clear All Links.
+- `tetherclear()` in the Console clears every link in the comp. `tetherclear("selected")` clears only the selected nodes, and `tetherclear("project")` clears every comp in the project.
+
+Tether needs its files from `Config`, `Scripts` (with `Comp` and `Tool`) and `Tether`, each copied into the matching folder:
+- `Config/Tether.fu`
+- `Scripts/tether.scriptlib` and `Scripts/tether-click.scriptlib`
+- `Scripts/Comp/Tether - *.lua` (5 files) and `Scripts/Tool/Tether - Select Linked.lua`
+- `Tether/TetherClick.ps1` and `Tether/TetherClick.cs`
+
+On Windows, Alt+click works through a small PowerShell helper that starts and closes together with Resolve.
+
+Tested in DaVinci Resolve Studio 21.1.1 on Windows. It's also written for Mac (Option instead of Alt) and Linux, but hasn't been run on either yet. The Fusion folder there is `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/` on Mac and `~/.local/share/DaVinciResolve/Fusion/` on Linux.
 
 ## Defaults
 
