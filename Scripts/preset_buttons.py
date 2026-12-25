@@ -8,6 +8,10 @@
 REPLACE_FUSION_ROW = False
 # Shift+click a preset to apply it the other way round in time: an ease in becomes the matching ease out.
 # Drag a preset to put it somewhere else. The order is saved, and it is the same in both places.
+# PRESET FILES: your own presets are in presets.json in %APPDATA%\vizion1y-curvepresets. You can replace that file, or put
+#   more preset files next to it under any name that ends with .json: the buttons show the presets of all of them, each
+#   curve once, and follow a change at once. Only presets.json is ever written; remove a preset of another file and it is
+#   only hidden. There is room for 14 own presets in the list and for 100 in the row.
 
 # INSTALL (needs Resolve Studio, the free version can't run this)
 #   1. Close Resolve. If you have an earlier version, delete the PresetButtons folder that came with it. It is in
@@ -95,6 +99,8 @@ for _f, _r, _a in (
         (u.DispatchMessageW, LP, [P]), (u.PostQuitMessage, None, [ctypes.c_int]), (u.DestroyWindow, ctypes.c_int, [P]),
         (k.CreateMutexW, P, [P, ctypes.c_int, ctypes.c_wchar_p]), (k.WaitForSingleObject, wintypes.DWORD, [P, wintypes.DWORD]),
         (k.OpenProcess, P, [wintypes.DWORD, ctypes.c_int, wintypes.DWORD]), (k.CloseHandle, ctypes.c_int, [P]),
+        (k.FindFirstChangeNotificationW, P, [ctypes.c_wchar_p, ctypes.c_int, wintypes.DWORD]),
+        (k.FindNextChangeNotification, ctypes.c_int, [P]), (k.FindCloseChangeNotification, ctypes.c_int, [P]),
         (u.GetWindowThreadProcessId, wintypes.DWORD, [P, P]), (k.GetModuleHandleW, P, [ctypes.c_wchar_p]),
         (u.IsWindow, ctypes.c_int, [P]), (u.IsWindowVisible, ctypes.c_int, [P]), (u.IsIconic, ctypes.c_int, [P]),
         (u.GetWindowRect, ctypes.c_int, [P, P]), (u.GetWindowTextW, ctypes.c_int, [P, P, ctypes.c_int]),
@@ -168,6 +174,46 @@ def clean_name(s):
     return " ".join("".join(x if x.isprintable() else " " for x in s).split())[:40].strip() if isinstance(s, str) else ""
 
 
+def near_one(c, those):
+    """is one of those the same curve?"""
+    return any(all(abs(a - b) <= SAME + 1e-9 for a, b in zip(p, c)) for p in those)
+
+
+def read_presets(path):
+    """what is in a preset file; none there: no presets; None: can't be read or is something else"""
+    name = os.path.basename(path)
+    try:
+        if path != STORE and os.path.getsize(path) > 1000000:
+            log(name, "is too big for a preset file")
+            return None
+        with open(path, encoding="utf-8-sig") as f:
+            j = json.load(f)
+    except FileNotFoundError:
+        return {"presets": []}
+    except Exception as e:
+        log(name, "can't be read:", repr(e))
+        return None
+    if not isinstance(j, dict) or j.get("version") != 1 or not isinstance(j.get("presets"), list):
+        log(name, "has another format")
+        return None
+    return j
+
+
+def other_files():
+    """every other .json next to STORE, by name"""
+    folder, name = os.path.split(STORE)
+    try:
+        there = sorted(os.listdir(folder), key=lambda n: (n.lower(), n))
+    except OSError:
+        return []
+    return [os.path.join(folder, n) for n in there if n.lower().endswith(".json") and n.lower() != name.lower()]
+
+
+def plain(text):
+    """Qt takes a tooltip with <...> in it for a web page and would even load pictures; a name is only ever a text"""
+    return text.replace("<", "<\u2060")
+
+
 def inverse(c):
     """the same easing the other way round in time: an ease in becomes the matching ease out"""
     return [round(1 - v, 3) + 0.0 for v in (c[2], c[3], c[0], c[1])]
@@ -181,26 +227,17 @@ class Presets(object):
     def __init__(self):
         self.builtin = [(name, clean(c)) for name, c in BUILTIN]
         self.max_own = MAX_OWN
-        self.own, self.names, self.removed, self.blocked = [], {}, None, False
+        self.own, self.names, self.removed, self.blocked = [], {}, None, False      # own: all that are not built in
+        self.extra, self.known, self.hidden = [], [], []      # own ones shown from other files; all in those; removed ones of those
         self.seq = [c for _, c in self.builtin]      # all of them, the way they are shown; own: only the own ones, same order
         self.load()
 
     def load(self):
-        """read again before every change: something else may have written the file meanwhile"""
+        """read again before every change: a file may have been changed, added or taken away meanwhile"""
         self.blocked = False
-        try:
-            with open(STORE, encoding="utf-8-sig") as f:
-                j = json.load(f)
-        except FileNotFoundError:
-            self.own, self.names, self.seq = [], {}, [c for _, c in self.builtin]
-            return
-        except Exception as e:
-            log("presets.json can't be read:", repr(e))
+        j = read_presets(STORE)
+        if j is None:
             self.blocked = True        # never write over a file that could not be read
-            return
-        if not isinstance(j, dict) or j.get("version") != 1 or not isinstance(j.get("presets"), list):
-            log("presets.json has another format")
-            self.blocked = True
             return
         own, names, at = [], {}, {}
         for n, p in enumerate(j["presets"]):
@@ -212,20 +249,35 @@ class Presets(object):
                 at[n] = c
                 if clean_name(p.get("name")):
                     names[tuple(c)] = clean_name(p.get("name"))
-        # "order", only there when it was changed: a built-in one by its name, an own one by its place in "presets"
+        # the other files: only read, and only what is not there yet. "hidden": what was removed here, their files keep it
+        hidden = [c for c in map(clean, j["hidden"] if isinstance(j.get("hidden"), list) else []) if c]
+        extra, known, room = [], [], MAX_ROW if REPLACE_FUSION_ROW else self.max_own
+        for path in other_files():
+            for p in (read_presets(path) or {"presets": []})["presets"]:
+                c = clean(p.get("curve") if isinstance(p, dict) else None)
+                if c is None:
+                    continue
+                known.append(c)
+                if len(own) + len(extra) < room and not self.find(c, own + extra) and not near_one(c, hidden):
+                    extra.append(c)
+                    if clean_name(p.get("name")):
+                        names[tuple(c)] = clean_name(p.get("name"))
+        # "order", only there when it was changed: a built-in one by its name, an own one by its place in "presets", one
+        # from another file by its numbers
         first = [c for _, c in self.builtin]
         for name, c in self.builtin:
             at[name] = c
         seq = []
         for x in j["order"] if isinstance(j.get("order"), list) else []:
-            c = at.get(x) if isinstance(x, (int, str)) and not isinstance(x, bool) else None
-            if c is not None and c not in seq:
+            c = at.get(x) if isinstance(x, (int, str)) and not isinstance(x, bool) else clean(x)
+            if c is not None and c not in seq and (c in first or c in own or c in extra):
                 seq.append(c)
-        for i, c in enumerate(first):              # whatever it does not mention: built-in ones at their usual place, own ones last
+        for i, c in enumerate(first):              # whatever it does not mention: built-in ones at their usual place, the others last
             if c not in seq:
                 seq.insert(i, c)
-        seq += [c for c in own if c not in seq]
+        seq += [c for c in own + extra if c not in seq]
         self.own, self.names, self.seq = [c for c in seq if c not in first], names, seq
+        self.extra, self.known, self.hidden = extra, known, hidden
 
     def title(self, c):
         """an own preset's name, or its numbers when it has none"""
@@ -238,18 +290,23 @@ class Presets(object):
                 return name
         return None
 
-    def save(self, seq):
+    def save(self, seq, extra=None, hidden=None):
+        """extra: the ones that stay in their own file, the others are written; hidden: the ones not to show from there"""
+        extra = [c for c in (self.extra if extra is None else extra) if c in seq]
+        hidden = self.hidden if hidden is None else hidden
         first = [c for _, c in self.builtin]
-        own = [c for c in seq if c not in first]
+        own = [c for c in seq if c not in first and c not in extra]
         def one(c):
             p = {"curve": c}
             if self.names.get(tuple(c)):
                 p["name"] = self.names[tuple(c)]
             return "  " + json.dumps(p, separators=(",", ":"), ensure_ascii=False)
         order = ""
-        if seq != first + own:
+        if seq != first + own + extra:
             names = dict((tuple(c), name) for name, c in self.builtin)
-            order = ', "order": ' + json.dumps([names[tuple(c)] if c in first else own.index(c) for c in seq], ensure_ascii=False)
+            order = ', "order": ' + json.dumps([names[tuple(c)] if c in first else c if c in extra else own.index(c) for c in seq], ensure_ascii=False)
+        if hidden:
+            order += ', "hidden": ' + json.dumps(hidden)
         body = '{ "version": 1, "presets": [\n%s\n]%s }\n' % (",\n".join(one(c) for c in own), order)
         tmp = STORE + ".tmp"
         os.makedirs(os.path.dirname(STORE), exist_ok=True)
@@ -258,7 +315,7 @@ class Presets(object):
                 with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                     f.write(body)
                 os.replace(tmp, STORE)
-                self.own, self.seq = own, seq
+                self.own, self.seq, self.extra, self.hidden = [c for c in seq if c not in first], seq, extra, hidden
                 return True
             except Exception as e:
                 if i == 4:
@@ -266,8 +323,8 @@ class Presets(object):
                 time.sleep(0.025)
         return False
 
-    def insert(self, curve, at=None, near=SAME):
-        """-> (changed, text)"""
+    def insert(self, curve, at=None, near=SAME, back=False):
+        """-> (changed, text). back: one from another file that was removed and is shown again"""
         self.load()
         if self.blocked:
             return False, "presets.json can't be read right now"
@@ -277,31 +334,35 @@ class Presets(object):
         same = self.find(c, near=near)
         if same:
             return False, "Already a preset: " + same
-        most = MAX_ROW if REPLACE_FUSION_ROW else self.max_own
+        most, back = MAX_ROW if REPLACE_FUSION_ROW else self.max_own, back and c in self.known
         if len(self.own) >= most:
             return False, "%d own presets is the limit. Right-click one to remove it" % most
         seq = list(self.seq)
         seq.insert(len(seq) if at is None else min(at, len(seq)), c)
-        return (True, "") if self.save(seq) else (False, "The preset could not be saved")
+        ok = self.save(seq, self.extra + [c] if back else None, [x for x in self.hidden if not near_one(c, [x])])
+        return (True, "") if ok else (False, "The preset could not be saved")
 
     def remove(self, curve):
         self.load()
         if self.blocked or curve not in self.own:
             return False, "The change could not be saved"
-        i = self.seq.index(curve)
-        if not self.save(self.seq[:i] + self.seq[i + 1:]):
+        i, extra = self.seq.index(curve), curve in self.extra
+        hidden = self.hidden + [curve] if near_one(curve, self.known) else None      # another file has it, too
+        if not self.save(self.seq[:i] + self.seq[i + 1:], None, hidden):
             return False, "The change could not be saved"
-        self.removed = (curve, i, self.names.pop(tuple(curve), None))
+        self.removed = (curve, i, self.names.pop(tuple(curve), None), extra)
         return True, "Removed (right-click plus to bring it back)"
 
     def restore(self):
         if not self.removed:
             return False, "Nothing to bring back"
-        c, at, name = self.removed
-        ok, text = self.insert(c, at, TWIN)
+        c, at, name, extra = self.removed
+        ok, text = self.insert(c, at, TWIN, extra)
         if ok:
             self.removed = None
-            if name:
+            if c in self.extra:
+                self.load()            # its name comes from its file
+            elif name:
                 self.rename(c, name)
             text = "Brought back " + self.title(c)
         return ok, text
@@ -316,13 +377,13 @@ class Presets(object):
         return (True, "") if self.save(seq) else (False, "The change could not be saved")
 
     def rename(self, curve, name):
-        """an empty name: back to the numbers"""
+        """an empty name: back to the numbers. One from another file becomes an own one, that file is never written"""
         self.load()
         if self.blocked or curve not in self.own:
             return False, "The change could not be saved"
         before = dict(self.names)
         self.names[tuple(curve)] = clean_name(name)
-        if self.save(self.seq):
+        if self.save(self.seq, [c for c in self.extra if c != curve]):
             return True, self.title(curve)
         self.names = before
         return False, "The change could not be saved"
@@ -670,6 +731,7 @@ def read_curve():
 # ---------------- the thread that does the work ----------------
 class Helper(threading.Thread):
     daemon = True
+    files, shown = False, None      # something changed in the presets' folder; the list the buttons have
 
     def __init__(self, presets, hwnd):
         threading.Thread.__init__(self)
@@ -697,7 +759,7 @@ class Helper(threading.Thread):
                 r.append((builtin[tuple(c)], style(curve_path(c))))
                 continue
             name = self.presets.names.get(tuple(c), "")      # the third part makes it an own one: "=" and its name, for the text field
-            tip = name.replace("\\", "\u29f5") or curve_text(c)
+            tip = plain(name.replace("\\", "\u29f5")) or curve_text(c)
             r.append((tip, style(curve_path(c)), "=" + name))
         r.append(("Add the selected keys' curve as a preset\\nNo key selected: the checked curve at the playhead", style("M14 9V19M9 14H19", True)))
         return r
@@ -706,11 +768,41 @@ class Helper(threading.Thread):
         self.gen += 1
         self.items = list(self.presets.seq)
         lines = ["%d\t%d" % (self.gen, self.hwnd)] + ["\t".join(b) for b in self.buttons()]
-        return send_text(self.ui, 1, "\n".join(lines)) == 1
+        ok = send_text(self.ui, 1, "\n".join(lines)) == 1
+        self.shown = (self.items, dict(self.presets.names)) if ok else None
+        return ok
 
     def tip(self, i, text):
         if text:
-            send_text(self.ui, 2, "%d\t%s" % (i, text.replace("\n", " ").replace("\t", " ")))
+            send_text(self.ui, 2, "%d\t%s" % (i, plain(text).replace("\n", " ").replace("\t", " ")))
+
+    def watch_files(self):
+        """Windows tells when a preset file is changed, added or taken away"""
+        folder = os.path.dirname(STORE)
+        os.makedirs(folder, exist_ok=True)
+        n = k.FindFirstChangeNotificationW(folder, 0, 0x11)      # names and times of the files right in it
+        if n is None or n == P(-1).value:
+            log("the presets' folder can't be watched")
+            return
+
+        def wait():
+            while k.WaitForSingleObject(n, 0xFFFFFFFF) == 0:
+                time.sleep(0.3)                    # until it is written completely
+                more = k.FindNextChangeNotification(n)      # first this, then reading: nothing is missed
+                self.files = True
+                self.q.put(None)
+                if not more:
+                    break                          # the folder itself is gone
+            k.FindCloseChangeNotification(n)
+        threading.Thread(target=wait, daemon=True).start()
+
+    def read_files(self):
+        self.files = False
+        self.presets.load()
+        if self.ui and self.shown != (self.presets.seq, self.presets.names):
+            ok = self.push()
+            self.files = not ok                    # not answered: once more in a second
+            log("preset files changed,", len(self.presets.own), "own presets,", len(self.presets.extra), "of them from other files", "" if ok else "(not shown yet)")
 
     def watch(self):
         """Windows tells when Resolve has ended"""
@@ -919,7 +1011,7 @@ class Helper(threading.Thread):
     def run(self):
         while True:
             try:
-                m = self.q.get(timeout=None if self.quiet and self.watching else 1.0)      # None: until something comes
+                m = self.q.get(timeout=None if self.quiet and self.watching and not self.files else 1.0)      # None: until something comes
                 while m and not m[0] and not self.q.empty():      # of several quick left clicks only the last one counts
                     m = self.q.get() or m
                 if m:
@@ -928,6 +1020,11 @@ class Helper(threading.Thread):
                 pass
             except Exception as e:
                 log("click failed:", repr(e))
+            try:
+                if self.files:
+                    self.read_files()
+            except Exception as e:
+                log("preset files:", repr(e))
             if self.over:
                 break
             try:
@@ -992,7 +1089,7 @@ def main():
             return 1
         if m == ROW and helper[0]:
             REPLACE_FUSION_ROW = bool(w)
-            helper[0].turned = True
+            helper[0].turned = helper[0].files = True      # files: the row has room for more of them
             helper[0].q.put(None)
             return 1
         if m == WHO:
@@ -1041,6 +1138,7 @@ def main():
         log("another version is already running, this one ends")
         return
     helper[0] = Helper(Presets(), hwnd)
+    helper[0].watch_files()
     helper[0].start()
     msg = (ctypes.c_byte * 64)()
     while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
