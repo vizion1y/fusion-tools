@@ -2,8 +2,10 @@
 
 Fuses, scripts and node defaults for Fusion.
 
-Copy the files into the matching folder in
-`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\` and restart Resolve.
+Copy the files into the matching folder in your Fusion folder and restart Resolve:
+- Windows: `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\`
+- Mac: `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/`
+- Linux: `~/.local/share/DaVinciResolve/Fusion/`
 
 ## Fuses
 
@@ -59,7 +61,7 @@ Tether needs its files from `Config`, `Scripts` (with `Comp` and `Tool`) and `Te
 
 On Windows, Alt+click works through a small PowerShell helper that starts and closes together with Resolve.
 
-Tested in DaVinci Resolve Studio 21.1.1 on Windows. It's also written for Mac (Option instead of Alt) and Linux, but hasn't been run on either yet. The Fusion folder there is `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/` on Mac and `~/.local/share/DaVinciResolve/Fusion/` on Linux.
+Tested in DaVinci Resolve Studio 21.1.1 on Windows. It's also written for Mac (Option instead of Alt) and Linux, but hasn't been run on either yet.
 
 ## Defaults
 
