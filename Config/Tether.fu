@@ -1,0 +1,348 @@
+-- Tether: actions, hotkeys and the Combine auto-off for the Fusion page.
+-- Called Parent Link until 2026-12-25: links are still saved on the nodes as "ParentLink.Group", and comment lines
+-- with the old name are still read, so comps made with it keep working.
+-- Alt+L in the node view toggles link/unlink on the selected nodes (does nothing unless nodes are selected).
+-- Alt+click on a linked node selects its group and switches Combine Selected Tools on.
+--
+-- Windows: the click helper (Fusion\Tether\TetherClick.ps1, started by Fusion\Scripts\tether-click.scriptlib)
+-- presses hidden hotkeys for it, but only when Fusion says the click landed on a linked node:
+--   * the Comp_Activate_Tool event below sees the Alt+click on a linked node and sets the named event
+--     "Local\TetherNodeClick"; only then does the helper send Ctrl+Alt+F12 (Select Linked), and
+--     Ctrl+Alt+F8 (Combine On) once Select Linked sets "Local\TetherSelected".
+--   * Ctrl+Alt+F11 (Combine check) is sent after a Ctrl+click or Shift+click only while Tether has
+--     Combine on ("Local\TetherCombineOwned" is set).
+-- So Alt+click and Ctrl/Shift+click anywhere else in Resolve (other pages, other panels) get no keys at all.
+-- The actions also show up in the Hotkey Manager under "Tether", so they can be rebound there.
+--
+-- Combine auto-off: Select Linked / Link Selected remember the group in app data "Tether.CombineOwned".
+-- As soon as the node selection changes away from that group, Combine is switched off again:
+-- the Comp_Activate_Tool event catches plain clicks on another node or on empty space (and rubber-band
+-- selections, which start with one), and Ctrl+Alt+F11 catches Ctrl/Shift+click, which don't change
+-- the active tool. Clicks that leave the selection alone (viewer, playhead, Inspector) keep it on.
+-- Combine you switch on yourself is left alone.
+--
+-- Mac and Linux: there's no click helper. The Comp_Activate_Tool event below notices an Alt+click
+-- (Option+click on Mac) on a linked node by reading the Alt key itself, and runs Select Linked.
+-- The Ctrl/Shift+click part of the auto-off needs the helper, so it's Windows only.
+{
+	Action
+	{
+		ID = "Tether_ToggleLink",
+		Category = "Tether",
+		Name = "Toggle Link",
+		Targets =
+		{
+			Composition =
+			{
+				-- Only does something when nodes are selected: two or more to link, or linked ones to unlink.
+				Execute = _Lua [=[
+					local n, linked = 0, 0
+					for _, t in pairs(target:GetToolList(true)) do
+						n = n + 1
+						if t:GetData("ParentLink.Group") then linked = linked + 1 end
+					end
+					if n >= 2 or linked >= 1 then
+						target:RunScript(app:MapPath("Scripts:Comp/Tether - Toggle Link.lua"))
+					end
+				]=],
+			},
+		},
+	},
+	Action
+	{
+		ID = "Tether_SelectLinked",
+		Category = "Tether",
+		Name = "Select Linked",
+		Targets =
+		{
+			Composition =
+			{
+				-- Runs inline (no RunScript) to skip the ~75 ms it takes to start a separate script.
+				-- Selects the group with Combine OFF (~25 ms, the Inspector redraws once afterwards) and leaves
+				-- the group in "Tether.PendingGroup". The click helper sends Ctrl+Alt+F8 (Combine On) once this
+				-- signals "Local\TetherSelected" and Resolve has redrawn the Inspector for the new selection.
+				-- Measured 2026-12-24 with a 7-node group: ~270 ms from mouse release. Switching Combine on first
+				-- makes every added node redraw the combined Inspector (~600 ms), and switching it on inside this
+				-- same action leaves the Inspector showing one tool while Combine reads as on.
+				Execute = _Lua [=[
+					local comp, fu = target, app
+					local KEY = "ParentLink.Group"
+					local start = comp.ActiveTool
+					if not start then
+						for _, t in pairs(comp:GetToolList(true)) do start = t; break end
+					end
+					if not start then return end
+					local group = start:GetData(KEY)
+					if not group then return end
+					fu:SetData("Tether.CombineOwned", nil)   -- so the auto-off doesn't fire while the selection changes
+					if fu:GetPrefs("Global.Controls.Combining") then
+						comp.CurrentFrame:GetViewList().Tools:DoAction("Inspector_Combining", {})
+					end
+					local flow = comp.CurrentFrame.FlowView
+					local selected = {}
+					for _, t in pairs(comp:GetToolList(true)) do selected[t.Name] = t end
+					for _, t in ipairs(comp:GetToolList(false)) do
+						local name = t.Name
+						if t:GetData(KEY) == group then
+							if not selected[name] then flow:Select(t, true) end
+							selected[name] = nil
+						end
+					end
+					for _, t in pairs(selected) do flow:Select(t, false) end
+					if comp.ActiveTool ~= start then comp:SetActiveTool(start) end
+					fu:SetData("Tether.PendingGroup", group)
+					-- Tell the click helper the selection is done, so it sends Ctrl+Alt+F8 now (a key that is
+					-- already waiting when this runs would switch Combine on before the Inspector redraw).
+					pcall(function()
+						local ffi = require("ffi")
+						if ffi.os ~= "Windows" then return end
+						pcall(ffi.cdef, "void *OpenEventA(uint32_t access, int inherit, const char *name);")
+						pcall(ffi.cdef, "int SetEvent(void *h);")
+						pcall(ffi.cdef, "int CloseHandle(void *h);")
+						local h = ffi.C.OpenEventA(0x0002, 0, "Local\\TetherSelected")   -- EVENT_MODIFY_STATE
+						if h ~= nil then ffi.C.SetEvent(h); ffi.C.CloseHandle(h) end
+					end)
+				]=],
+			},
+		},
+	},
+	Action
+	{
+		ID = "Tether_CombineOn",
+		Category = "Tether",
+		Name = "Combine On (after Select Linked)",
+		Targets =
+		{
+			Composition =
+			{
+				-- Second half of Select Linked: switches Combine on for the group it just selected.
+				Execute = _Lua [=[
+					local group = app:GetData("Tether.PendingGroup")
+					if not group then return end
+					app:SetData("Tether.PendingGroup", nil)
+					if not app:GetPrefs("Global.Controls.Combining") then
+						target.CurrentFrame:GetViewList().Tools:DoAction("Inspector_Combining", {})
+					end
+					app:SetData("Tether.CombineOwned", group)
+					pcall(function()   -- lets the click helper send the Ctrl/Shift+click check (Windows)
+						local ffi = require("ffi")
+						if ffi.os ~= "Windows" then return end
+						pcall(ffi.cdef, "void *OpenEventA(uint32_t access, int inherit, const char *name);")
+						pcall(ffi.cdef, "int SetEvent(void *h);")
+						pcall(ffi.cdef, "int CloseHandle(void *h);")
+						local h = ffi.C.OpenEventA(0x0002, 0, "Local\\TetherCombineOwned")
+						if h ~= nil then ffi.C.SetEvent(h); ffi.C.CloseHandle(h) end
+					end)
+				]=],
+			},
+		},
+	},
+	Action
+	{
+		ID = "Tether_CheckCombine",
+		Category = "Tether",
+		Name = "Combine Auto-Off Check",
+		Targets =
+		{
+			Composition =
+			{
+				Execute = _Lua [=[
+					local function released()   -- Tether no longer has Combine on: helper stops sending this check
+						app:SetData("Tether.CombineOwned", nil)
+						pcall(function()
+							local ffi = require("ffi")
+							if ffi.os ~= "Windows" then return end
+							pcall(ffi.cdef, "void *OpenEventA(uint32_t access, int inherit, const char *name);")
+							pcall(ffi.cdef, "int ResetEvent(void *h);")
+							pcall(ffi.cdef, "int CloseHandle(void *h);")
+							local h = ffi.C.OpenEventA(0x0002, 0, "Local\\TetherCombineOwned")
+							if h ~= nil then ffi.C.ResetEvent(h); ffi.C.CloseHandle(h) end
+						end)
+					end
+					local group = app:GetData("Tether.CombineOwned")
+					if not group then released(); return end
+					if not app:GetPrefs("Global.Controls.Combining") then released(); return end
+					local n = 0
+					for _, t in pairs(target:GetToolList(true)) do
+						if t:GetData("ParentLink.Group") ~= group then n = -1; break end
+						n = n + 1
+					end
+					if n < 2 then
+						released()
+						target.CurrentFrame:GetViewList().Tools:DoAction("Inspector_Combining", {})
+					end
+				]=],
+			},
+		},
+	},
+	Action
+	{
+		ID = "Tether_LinkSelected",
+		Category = "Tether",
+		Name = "Link Selected",
+		Targets =
+		{
+			Composition =
+			{
+				Execute = _Lua [=[
+					target:RunScript(app:MapPath("Scripts:Comp/Tether - Link Selected.lua"))
+				]=],
+			},
+		},
+	},
+	Action
+	{
+		ID = "Tether_UnlinkSelected",
+		Category = "Tether",
+		Name = "Unlink Selected",
+		Targets =
+		{
+			Composition =
+			{
+				Execute = _Lua [=[
+					target:RunScript(app:MapPath("Scripts:Comp/Tether - Unlink Selected.lua"))
+				]=],
+			},
+		},
+	},
+	Event
+	{
+		Action = "Comp_Activate_Tool",
+		Targets =
+		{
+			Composition =
+			{
+				Execute = _Lua [=[
+					local rets = self:Default(ctx, args)
+					local ffi = require("ffi")
+					local function signal(name, on)   -- Windows named events shared with the click helper
+						pcall(function()
+							if ffi.os ~= "Windows" then return end
+							pcall(ffi.cdef, "void *OpenEventA(uint32_t access, int inherit, const char *name);")
+							pcall(ffi.cdef, "int SetEvent(void *h);")
+							pcall(ffi.cdef, "int ResetEvent(void *h);")
+							pcall(ffi.cdef, "int CloseHandle(void *h);")
+							local h = ffi.C.OpenEventA(0x0002, 0, name)
+							if h ~= nil then
+								if on then ffi.C.SetEvent(h) else ffi.C.ResetEvent(h) end
+								ffi.C.CloseHandle(h)
+							end
+						end)
+					end
+
+					-- Alt+click (Option+click on Mac) on a linked node. Reads the Alt key straight from the system:
+					-- user32 on Windows, CoreGraphics on Mac, libX11 on Linux.
+					-- Windows: tells the click helper this Alt+click hit a linked node, so it presses Select Linked
+					-- (faster). Mac/Linux, or Windows with app data "Tether.BuiltinClick" set: runs Select Linked
+					-- as a script, which waits for the Inspector redraw before switching Combine on.
+					if args.tool and args.tool:GetData("ParentLink.Group") then
+						local ok, alt = pcall(function()
+							if ffi.os == "Windows" then
+								pcall(ffi.cdef, "short GetAsyncKeyState(int vk);")
+								return bit.band(ffi.C.GetAsyncKeyState(0x12), 0x8000) ~= 0          -- VK_MENU
+							elseif ffi.os == "OSX" then
+								pcall(ffi.cdef, "uint64_t CGEventSourceFlagsState(int32_t stateID);")
+								local cg = ffi.load("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+								return bit.band(tonumber(cg.CGEventSourceFlagsState(1)), 0x80000) ~= 0  -- Option
+							else
+								pcall(ffi.cdef, [[
+									typedef struct _XDisplay TETHER_Display;
+									TETHER_Display *XOpenDisplay(const char *name);
+									int XCloseDisplay(TETHER_Display *d);
+									unsigned long XDefaultRootWindow(TETHER_Display *d);
+									int XQueryPointer(TETHER_Display *d, unsigned long w, unsigned long *root, unsigned long *child,
+										int *rx, int *ry, int *wx, int *wy, unsigned int *mask);
+								]])
+								local x = ffi.load("libX11.so.6")
+								local d = x.XOpenDisplay(nil)
+								if d == nil then return false end
+								local r, c = ffi.new("unsigned long[1]"), ffi.new("unsigned long[1]")
+								local i = ffi.new("int[4]")
+								local m = ffi.new("unsigned int[1]")
+								x.XQueryPointer(d, x.XDefaultRootWindow(d), r, c, i, i + 1, i + 2, i + 3, m)
+								x.XCloseDisplay(d)
+								return bit.band(m[0], 0x8) ~= 0                                       -- Mod1 = Alt
+							end
+						end)
+						if ok and alt then
+							if ffi.os == "Windows" and not app:GetData("Tether.BuiltinClick") then
+								signal("Local\\TetherNodeClick", true)
+							else
+								app:SetData("Tether.ClickTime", bmd.gettime())
+								args.tool.Composition:RunScript(app:MapPath("Scripts:Comp/Tether - Select Linked.lua"))
+							end
+							return rets
+						end
+					end
+
+					local group = app:GetData("Tether.CombineOwned")
+					if not group then return rets end
+					if not app:GetPrefs("Global.Controls.Combining") then
+						app:SetData("Tether.CombineOwned", nil)   -- switched off by hand
+						signal("Local\\TetherCombineOwned", false)
+						return rets
+					end
+					local comp = app:GetCurrentComp()
+					if not comp then return rets end
+					local n = 0
+					for _, t in pairs(comp:GetToolList(true)) do
+						if t:GetData("ParentLink.Group") ~= group then n = -1; break end
+						n = n + 1
+					end
+					if n < 2 then
+						app:SetData("Tether.CombineOwned", nil)
+						signal("Local\\TetherCombineOwned", false)
+						comp.CurrentFrame:GetViewList().Tools:DoAction("Inspector_Combining", {})
+					end
+					return rets
+				]=],
+			},
+		},
+	},
+	-- Undo/Redo: Fusion's undo covers the "Tether: <group>, N nodes" comment lines but not the link data stored on
+	-- the tools, so after Ctrl+Z / redo the links are set back to match the comment lines.
+	Event
+	{
+		Action = "Comp_Undo",
+		Targets = { Composition = { Execute = _Lua [=[
+			local rets = self:Default(ctx, args)
+			local comp = app:GetCurrentComp()
+			if comp then
+				for _, t in ipairs(comp:GetToolList(false)) do
+					local g
+					for line in ((t:GetInput("Comments") or "") .. "\n"):gmatch("(.-)\r?\n") do
+						g = line:match("^Tether: (.-), %d+ nodes$") or line:match("^Parent Link: (.-), %d+ nodes$") or g
+					end
+					if t:GetData("ParentLink.Group") ~= g then t:SetData("ParentLink.Group", g) end
+				end
+			end
+			return rets
+		]=] } },
+	},
+	Event
+	{
+		Action = "Comp_Redo",
+		Targets = { Composition = { Execute = _Lua [=[
+			local rets = self:Default(ctx, args)
+			local comp = app:GetCurrentComp()
+			if comp then
+				for _, t in ipairs(comp:GetToolList(false)) do
+					local g
+					for line in ((t:GetInput("Comments") or "") .. "\n"):gmatch("(.-)\r?\n") do
+						g = line:match("^Tether: (.-), %d+ nodes$") or line:match("^Parent Link: (.-), %d+ nodes$") or g
+					end
+					if t:GetData("ParentLink.Group") ~= g then t:SetData("ParentLink.Group", g) end
+				end
+			end
+			return rets
+		]=] } },
+	},
+	Hotkeys
+	{
+		Target = "FlowView",
+		ALT_L = "Tether_ToggleLink{}",
+		CONTROL_ALT_F12 = "Tether_SelectLinked{}",
+		CONTROL_ALT_F11 = "Tether_CheckCombine{}",
+		CONTROL_ALT_F8 = "Tether_CombineOn{}",
+	},
+}
