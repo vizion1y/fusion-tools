@@ -1,10 +1,11 @@
 --[[
-Text to Shape v0.5.3  (2026-12-25; called Glyph Outliner until v0.5.2)
+Text to Shape v0.6  (2026-12-25; called Glyph Outliner until v0.5.2)
 
 Turns the selected Text+ or sText into editable letter outlines read straight from the
 font file (no tracing): TrueType (.ttf, quadratic curves converted exactly to
 cubic, including the named styles of variable fonts) and OpenType CFF / CFF2 (.otf, static and variable, cubic curves 1:1), with the font's own advance
-widths and kerning (kern table and GPOS).
+widths and kerning (kern table and GPOS). Plain Lua for Windows, Mac and Linux: Fusion says which file
+belongs to a font. Tested on Windows only; the Mac and Linux parts have not run on those systems yet.
 
 Output: one sPolygon per contour, holes cut with sBoolean. Each contour's Offset
 (Center) sits on its letter's centre and its points are around it, so Size/Rotation
@@ -45,7 +46,7 @@ the Text+ width, line advance = 0.8 * Size * Line Spacing, tracking adds
 (Character Spacing - 1) * Size between characters.
 ]]
 
-local VERSION = "0.5.3"
+local VERSION = "0.6"
 
 -- ===========================================================================
 -- binary helpers (0-based offsets into a Lua string)
@@ -111,10 +112,49 @@ local function codepoints(str)
 end
 
 -- ===========================================================================
--- font index: family/style -> file (scans the font folders, cached in Temp)
+-- font lookup: Fusion's own font list says which file belongs to a family and style (the same on
+-- Windows, Mac and Linux). Only if it has no answer are the font folders searched, with an index
+-- of the names in every font file, cached in Temp
 -- ===========================================================================
-local function tableDirFromFile(f, base)
-	f:seek("set", base)
+local PLATFORM = FuPLATFORM_WINDOWS and "Windows" or FuPLATFORM_MAC and "Mac" or FuPLATFORM_LINUX and "Linux"
+	or (jit and ({ Windows = "Windows", OSX = "Mac" })[jit.os]) or (package.config:sub(1, 1) == "\\" and "Windows") or "Linux"
+
+-- where each font starts in a file: a plain font, a collection (.ttc) or a Mac .dfont (fonts
+-- inside a resource file, whose table offsets count from the font instead of the file).
+-- read(offset, length) returns bytes; result: list of { at = table directory, org = offset origin }
+local function fontStarts(read)
+	local h = read(0, 16)
+	if not h or #h < 12 then return {} end
+	local tag, out = TAG(h, 0), {}
+	if tag == "ttcf" then
+		local n = U32(h, 8)
+		local d = read(12, 4 * n) or ""
+		for i = 0, floor(#d / 4) - 1 do out[#out + 1] = { at = U32(d, i * 4), org = 0 } end
+		return out
+	end
+	if tag == "\0\1\0\0" or tag == "OTTO" or tag == "true" or #h < 16 then return { { at = 0, org = 0 } } end
+	local dataOff, mapOff, mapLen = U32(h, 0), U32(h, 4), U32(h, 12)
+	if dataOff < 16 or mapOff < 16 or mapLen < 30 or mapLen > 16777216 then return out end
+	local m = read(mapOff, mapLen)
+	if not m or #m < mapLen then return out end
+	pcall(function()
+		local types = U16(m, 24)
+		for i = 0, U16(m, types) do
+			local r = types + 2 + i * 8
+			if TAG(m, r) == "sfnt" then
+				local refs = types + U16(m, r + 6)
+				for k = 0, U16(m, r + 4) do
+					local at = dataOff + U32(m, refs + k * 12 + 4) % 16777216 + 4 -- skips the length
+					out[#out + 1] = { at = at, org = at }
+				end
+			end
+		end
+	end)
+	return out
+end
+
+local function tableDirFromFile(f, start)
+	f:seek("set", start.at)
 	local h = f:read(12)
 	if not h or #h < 12 then return nil end
 	local n = U16(h, 4)
@@ -123,7 +163,7 @@ local function tableDirFromFile(f, base)
 	local t = {}
 	for i = 0, n - 1 do
 		local r = i * 16
-		t[TAG(d, r)] = { off = U32(d, r + 8), len = U32(d, r + 12) }
+		t[TAG(d, r)] = { off = start.org + U32(d, r + 8), len = U32(d, r + 12) }
 	end
 	return t
 end
@@ -133,7 +173,7 @@ local function namesFromBlock(s, o, extra)
 	local count, strOff = U16(s, o + 2), o + U16(s, o + 4)
 	-- Mac names split family and style differently ("LEMON MILK" + "Bold" next to the Windows
 	-- names "LEMON MILK Bold" + "Regular"); mixing both sets matches the wrong weight, so they
-	-- only count when a font has no Windows names
+	-- stay apart: the Windows names come first, the Mac names second
 	local names, mac, hasWin = {}, {}, false
 	for i = 0, count - 1 do
 		local r = o + 6 + i * 12
@@ -150,7 +190,8 @@ local function namesFromBlock(s, o, extra)
 			end
 		end
 	end
-	return hasWin and names or mac
+	if not hasWin then return mac end
+	return names, next(mac) and mac or nil
 end
 
 -- named styles of a variable font (fvar): list of { nid, coords }
@@ -170,18 +211,10 @@ end
 local function fontNamesInFile(path)
 	local f = io.open(path, "rb")
 	if not f then return nil end
-	local head = f:read(12)
-	if not head or #head < 12 then f:close(); return nil end
-	local bases = { 0 }
-	if TAG(head, 0) == "ttcf" then
-		local n = U32(head, 8)
-		local d = f:read(4 * n) or ""
-		bases = {}
-		for i = 0, n - 1 do bases[#bases + 1] = U32(d, i * 4) end
-	end
+	local starts = fontStarts(function(o, n) f:seek("set", o); return f:read(n) end)
 	local faces = {}
-	for idx, base in ipairs(bases) do
-		local t = tableDirFromFile(f, base)
+	for idx, start in ipairs(starts) do
+		local t = tableDirFromFile(f, start)
 		if t and t.name then
 			f:seek("set", t.name.off)
 			local nd = f:read(t.name.len)
@@ -193,13 +226,14 @@ local function fontNamesInFile(path)
 					local okv, a, b = pcall(fvarInstances, vd or "")
 					if okv then insts, ids = a, b end
 				end
-				local ok, names = pcall(namesFromBlock, nd, 0, ids)
+				local ok, names, mac = pcall(namesFromBlock, nd, 0, ids)
 				if ok then
-					local face = { index = idx - 1, base = base, names = names }
+					local face = { index = idx - 1, names = names, mac = mac }
 					if insts then
 						face.styles = {}
 						for _, it in ipairs(insts) do
-							if names[it.nid] then face.styles[#face.styles + 1] = { names = names[it.nid], coords = it.coords } end
+							local nm = names[it.nid] or (mac and mac[it.nid])
+							if nm then face.styles[#face.styles + 1] = { names = nm, coords = it.coords } end
 						end
 					end
 					faces[#faces + 1] = face
@@ -211,22 +245,54 @@ local function fontNamesInFile(path)
 	return faces
 end
 
+local function fusionApp() return app or fu or (comp and comp.GetApp and comp:GetApp()) end
+
+-- the folders Fusion itself reads fonts from (its "Fonts:" path), then the usual ones of the system
 local function fontDirs()
-	local dirs = {}
-	local win = os.getenv("WINDIR") or "C:\\Windows"
-	dirs[#dirs + 1] = win .. "\\Fonts\\"
-	local la = os.getenv("LOCALAPPDATA")
-	if la then dirs[#dirs + 1] = la .. "\\Microsoft\\Windows\\Fonts\\" end
+	local sep = PLATFORM == "Windows" and "\\" or "/"
+	local dirs, seen = {}, {}
+	local function add(d)
+		if not d or d == "" then return end
+		if not d:match("[/\\]$") then d = d .. sep end
+		local key = PLATFORM == "Linux" and d or d:lower()
+		if not seen[key] then seen[key] = true; dirs[#dirs + 1] = d end
+	end
+	pcall(function() for _, d in ipairs(fusionApp():MapPathSegments("Fonts:")) do add(d) end end)
+	local home = os.getenv("HOME")
+	if PLATFORM == "Windows" then
+		add((os.getenv("WINDIR") or "C:\\Windows") .. "\\Fonts")
+		local la = os.getenv("LOCALAPPDATA")
+		if la then add(la .. "\\Microsoft\\Windows\\Fonts") end
+	elseif PLATFORM == "Mac" then
+		if home then add(home .. "/Library/Fonts") end
+		add("/Library/Fonts"); add("/Network/Library/Fonts"); add("/System/Library/Fonts")
+		-- fonts macOS downloads on demand
+		for _, e in ipairs(bmd.readdir("/System/Library/AssetsV2/*") or {}) do
+			if e.IsDir and (e.Name or ""):match("^com_apple_MobileAsset_Font") then add("/System/Library/AssetsV2/" .. e.Name) end
+		end
+	else
+		local data = os.getenv("XDG_DATA_HOME") or (home and home .. "/.local/share")
+		if data then add(data .. "/fonts") end
+		if home then add(home .. "/.fonts") end
+		for d in (os.getenv("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"):gmatch("[^:]+") do add((d:gsub("/$", "")) .. "/fonts") end
+		add("/usr/local/share/fonts"); add("/usr/share/fonts"); add("/usr/share/X11/fonts")
+	end
 	return dirs
 end
 
 local function cachePath()
-	local dir = (comp and comp:MapPath("Temp:/GlyphOutliner/")) or ((os.getenv("TEMP") or ".") .. "\\GlyphOutliner\\")
+	local dir
+	pcall(function() dir = (comp or fusionApp()):MapPath("Temp:/GlyphOutliner/") end)
+	if not dir then
+		if PLATFORM == "Windows" then dir = (os.getenv("TEMP") or ".") .. "\\GlyphOutliner\\"
+		else dir = (os.getenv("TMPDIR") or "/tmp"):gsub("/$", "") .. "/GlyphOutliner/" end
+	end
 	bmd.createdir(dir)
 	return dir .. "fontindex.lua"
 end
 
-local INDEX_VERSION = 3 -- 2: named styles of variable fonts, 3: Windows names only
+local INDEX_VERSION = 4 -- 2: named styles of variable fonts, 3: Windows names only, 4: Mac names kept apart
+local FONT_EXT = { ttf = true, otf = true, ttc = true, otc = true, dfont = true }
 local function buildFontIndex()
 	local cache = {}
 	local cp = cachePath()
@@ -237,16 +303,18 @@ local function buildFontIndex()
 	end
 	if old then cache = old.files or {} end
 	local files, changed = {}, false
-	for _, dir in ipairs(fontDirs()) do
-		local list = bmd.readdir(dir .. "*") or {}
-		for _, e in ipairs(list) do
+	-- Mac and Linux keep fonts in folders inside the font folders; the depth stops link loops
+	local function scan(dir, depth)
+		for _, e in ipairs(bmd.readdir(dir .. "*") or {}) do
 			local name = e.Name or ""
-			local ext = name:lower():match("%.(%w+)$")
-			if not e.IsDir and (ext == "ttf" or ext == "otf" or ext == "ttc" or ext == "otc") then
+			if e.IsDir then
+				if depth > 0 and name ~= "" and name:sub(1, 1) ~= "." then scan(dir .. name .. "/", depth - 1) end
+			elseif FONT_EXT[name:lower():match("%.(%w+)$") or ""] then
 				local path = dir .. name
-				local key = path:lower()
+				local key = PLATFORM == "Linux" and path or path:lower()
 				local c = cache[key]
-				if c and c.size == e.Size and c.time == e.WriteTime then
+				if files[key] then -- already read through another folder
+				elseif c and c.size == e.Size and c.time == e.WriteTime then
 					files[key] = c
 				else
 					local ok, faces = pcall(fontNamesInFile, path)
@@ -256,6 +324,7 @@ local function buildFontIndex()
 			end
 		end
 	end
+	for _, dir in ipairs(fontDirs()) do scan(dir, PLATFORM == "Windows" and 0 or 5) end
 	if changed or not old then
 		if bmd.writefile then pcall(bmd.writefile, cp, { version = INDEX_VERSION, files = files }) end
 	end
@@ -268,30 +337,89 @@ local function lowerSet(list)
 	return s
 end
 
--- returns path, face index (for .ttc), score, axis values (named style of a variable font)
+-- how well one set of names fits (nil = not at all): 3 family and style, 2 full name, 1 only the family
+local function scoreNames(n, family, style)
+	local fam1, sty2 = lowerSet(n[1]), lowerSet(n[2])
+	local fam16, sty17 = lowerSet(n[16]), lowerSet(n[17])
+	local full = lowerSet(n[4])
+	if (fam16[family] and sty17[style]) or (fam1[family] and sty2[style]) then return 3, true end
+	local inFamily = fam16[family] or fam1[family]
+	if full[family .. " " .. style] or (style == "regular" and full[family]) then return 2, inFamily end
+	if inFamily and (sty2["regular"] or sty17["regular"]) then return 1, true end
+	return nil, inFamily
+end
+
+-- how well a font fits, plus the axis values when it's a named style of a variable font.
+-- anyFamily: the file is known to be right, so its named styles count whatever the family is called
+local function scoreFace(face, family, style, anyFamily)
+	local score, inFamily = scoreNames(face.names or {}, family, style)
+	if face.mac and PLATFORM ~= "Windows" then
+		local s2, in2 = scoreNames(face.mac, family, style)
+		if s2 and s2 > (score or 0) then score = s2 end
+		inFamily = inFamily or in2
+	end
+	-- a variable font lists its named styles under its family; they win over the
+	-- file's own style name, which can name a different default (Noto Sans Hebrew)
+	if face.styles and (inFamily or anyFamily) then
+		for _, st in ipairs(face.styles) do
+			if lowerSet(st.names)[style] then return 4, st.coords end
+		end
+	end
+	return score
+end
+
+-- Fusion's font list: { family = { style = path } }
+local fusionFonts
+local function fusionFontPath(family, style)
+	if fusionFonts == nil then
+		local ok, l = pcall(function() return fusionApp().FontManager:GetFontList() end)
+		fusionFonts = ok and type(l) == "table" and l or false
+	end
+	if not fusionFonts then return nil end
+	local function pick(t, want)
+		if type(t) ~= "table" then return nil end
+		if t[want] ~= nil then return t[want] end
+		for k, v in pairs(t) do if type(k) == "string" and k:lower() == want:lower() then return v end end
+	end
+	local path = pick(pick(fusionFonts, family), style)
+	return type(path) == "string" and path or nil
+end
+
+-- the font inside a file that Fusion named for this family and style
+local function faceInFile(path, family, style)
+	local ok, faces = pcall(fontNamesInFile, path)
+	if not ok or not faces or #faces == 0 then return nil end
+	local best, bestScore, coords
+	for _, face in ipairs(faces) do
+		local s, c = scoreFace(face, family, style, true)
+		if s and (not bestScore or s > bestScore) then best, bestScore, coords = face, s, c end
+	end
+	if #faces > 1 and (not bestScore or bestScore < 2) then
+		-- a collection whose names don't fit exactly: the font with this style name
+		for _, face in ipairs(faces) do
+			local n, m = face.names or {}, face.mac or {}
+			if lowerSet(n[17])[style] or lowerSet(n[2])[style] or lowerSet(m[17])[style] or lowerSet(m[2])[style] then return face.index, 3 end
+		end
+		return nil
+	end
+	best = best or faces[1]
+	return best.index, math.max(bestScore or 3, 3), coords -- Fusion chose the file, so it is the right style
+end
+
+-- returns path, face index (for collections), score, axis values (named style of a variable font)
 local function findFont(family, style)
-	family = (family or ""):lower()
-	style = (style or "Regular"):lower():gsub("^%s+", ""):gsub("%s+$", "")
-	local files = buildFontIndex()
+	family = family or ""
+	style = (style or "Regular"):gsub("^%s+", ""):gsub("%s+$", "")
+	local path = fusionFontPath(family, style)
+	family, style = family:lower(), style:lower()
+	if path then
+		local index, score, coords = faceInFile(path, family, style)
+		if index then return path, index, score, coords end
+	end
 	local best, bestScore
-	for _, file in pairs(files) do
+	for _, file in pairs(buildFontIndex()) do
 		for _, face in ipairs(file.faces or {}) do
-			local n = face.names or {}
-			local fam1, sty2 = lowerSet(n[1]), lowerSet(n[2])
-			local fam16, sty17 = lowerSet(n[16]), lowerSet(n[17])
-			local full = lowerSet(n[4])
-			local score
-			if (fam16[family] and sty17[style]) or (fam1[family] and sty2[style]) then score = 3
-			elseif full[family .. " " .. style] or (style == "regular" and full[family]) then score = 2
-			elseif (fam16[family] or fam1[family]) and (sty2["regular"] or sty17["regular"]) then score = 1 end
-			-- a variable font lists its named styles under its family; they win over the
-			-- file's own style name, which can name a different default (Noto Sans Hebrew)
-			local coords
-			if face.styles and (fam16[family] or fam1[family]) then
-				for _, st in ipairs(face.styles) do
-					if lowerSet(st.names)[style] then score, coords = 4, st.coords; break end
-				end
-			end
+			local score, coords = scoreFace(face, family, style)
 			-- same score (a font installed twice): always the same file, not whichever comes first
 			if score and (not bestScore or score > bestScore or (score == bestScore and file.path < best[1])) then best, bestScore = { file.path, face.index, coords }, score end
 		end
@@ -313,13 +441,17 @@ function Font.load(path, faceIndex, coords)
 	if fontCache[key] then return fontCache[key] end
 	local s = readFile(path)
 	if not s then return nil, "can't read " .. path end
-	local base = 0
-	if TAG(s, 0) == "ttcf" then base = U32(s, 12 + 4 * (faceIndex or 0)) end
+	local start = fontStarts(function(o, n) return sub(s, o + 1, o + n) end)[(faceIndex or 0) + 1]
+	if not start then return nil, "can't use the font format of " .. path end
+	local base = start.at
 	local n = U16(s, base + 4)
 	local t = {}
 	for i = 0, n - 1 do
 		local r = base + 12 + i * 16
-		t[TAG(s, r)] = { off = U32(s, r + 8), len = U32(s, r + 12) }
+		t[TAG(s, r)] = { off = start.org + U32(s, r + 8), len = U32(s, r + 12) }
+	end
+	for _, tag in ipairs({ "head", "hhea", "maxp", "hmtx", "cmap" }) do
+		if not t[tag] then return nil, "no " .. tag .. " table in " .. path end
 	end
 	local F = setmetatable({ s = s, t = t, path = path }, Font)
 	local head, hhea = t.head.off, t.hhea.off
@@ -622,18 +754,30 @@ function Font:initCmap()
 		if fmt == 12 and (pid == 3 and eid == 10 or pid == 0) then score = 4
 		elseif fmt == 4 and pid == 3 and eid == 1 then score = 3
 		elseif fmt == 4 and pid == 0 then score = 2
-		elseif fmt == 4 and pid == 3 and eid == 0 then score = 1 end
+		elseif fmt == 4 and pid == 3 and eid == 0 then score = 1
+		elseif (fmt == 0 or fmt == 6) and (pid == 0 or pid == 1 and eid == 0) then score = 0.5 end -- old Mac fonts
 		if score and (not bestScore or score > bestScore) then best, bestScore = o + so, score end
 	end
 	self.cmapOff = best
 	self.cmapFmt = best and U16(s, best)
+	self.cmapMacRoman = bestScore == 0.5
 	self.cmapCache = {}
 end
+
+-- Mac Roman 128..255 as Unicode
+local MAC_ROMAN = codepoints("ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\194\160ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\239\163\191ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ")
+local toMacRoman = {}
+for i, cp in ipairs(MAC_ROMAN) do toMacRoman[cp] = 127 + i end
 
 function Font:glyphIndex(cp)
 	local c = self.cmapCache[cp]
 	if c then return c end
 	local s, b, g = self.s, self.cmapOff, 0
+	if b and self.cmapMacRoman then
+		local ch = cp < 128 and cp or toMacRoman[cp]
+		if ch and self.cmapFmt == 0 then g = U8(s, b + 6 + ch)
+		elseif ch and ch >= U16(s, b + 6) and ch < U16(s, b + 6) + U16(s, b + 8) then g = U16(s, b + 10 + (ch - U16(s, b + 6)) * 2) end
+	end
 	if b and self.cmapFmt == 4 then
 		if cp <= 0xFFFF then
 			local segX2 = U16(s, b + 6)
@@ -3485,7 +3629,7 @@ local function run(args)
 end
 
 if GO_LIB then
-	GO_LIB = { Font = Font, findFont = findFont, layoutText = layoutText, classify = classify, sampleContour = sampleContour, strokeShape = strokeShape, bounds = bounds }
+	GO_LIB = { Font = Font, findFont = findFont, fontNamesInFile = fontNamesInFile, fontDirs = fontDirs, buildFontIndex = buildFontIndex, layoutText = layoutText, classify = classify, sampleContour = sampleContour, strokeShape = strokeShape, bounds = bounds }
 elseif GO_ARGS then
 	GO_RESULT = { run(GO_ARGS) }
 else
