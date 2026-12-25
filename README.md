@@ -63,6 +63,21 @@ On Windows, Alt+click works through a small PowerShell helper that starts and cl
 
 Tested in DaVinci Resolve Studio 21.1.1 on Windows. It's also written for Mac (Option instead of Alt) and Linux, but hasn't been run on either yet.
 
+## Preset Buttons
+
+Puts easing presets as buttons into Fusion's Spline panel. Check a curve in the panel's list and click a preset: it eases the selected keyframes, or the part at the playhead when none are selected.
+
+- **Shift+click** applies the inverse easing, so Ease in becomes Ease out.
+- **Plus** saves the curve of the selected keyframes as your own preset. Right-click your own presets to rename or remove them.
+- **Drag** a preset to another place to rearrange them.
+- `presetsoff()` in the Console (Lua) turns the buttons off until Resolve starts again, and `presetson()` brings them back right away.
+
+Copy both files into `Scripts`: `preset_buttons.py` and `preset-buttons.scriptlib`. In Resolve, set **Preferences → System → General → External scripting using** to **Local**, then restart.
+
+The buttons sit in the panel's list. To put them in the row below the curves instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `preset_buttons.py`, which you can also set by hand.
+
+Windows and Resolve Studio only. It relies on undocumented parts of Fusion and has only been run in DaVinci Resolve Studio 21.1.1 on one PC, so save your work and try it in an empty project first, also after a Resolve update.
+
 ## Defaults
 
 ### PolylineMask_Polygon / sPolygon_sPolygon
