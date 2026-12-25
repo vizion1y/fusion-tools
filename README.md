@@ -1,4 +1,6 @@
-# Fusion Tools by vizion1y - coded with Claude
+# Fusion Tools
+
+<sub>by vizion1y - coded with Claude</sub>
 
 Fuses, scripts and node defaults for Fusion.
 
