@@ -37,7 +37,7 @@ Your Fusion folder:
 
 ### Text Jitter
 Randomizes the characters, words or lines of a text: offset, rotation, pivot, shear and size, each with its own jitter amount.
-Apply it with right-click on the Text field → **Modify With → Text Jitter**.
+Apply it with right-click on the Text field → **Text Jitter**.
 
 ### Text Scramble Range
 Scrambles the characters inside a range of a text, or everything outside it. Choose the character set, how many characters get scrambled, and whether spaces, punctuation and letter case stay as they are. Can re-roll over time.
