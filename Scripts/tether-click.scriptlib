@@ -1,0 +1,51 @@
+-- Tether for DaVinci Resolve: starts the click helper (Alt+click selects a linked group) together with Resolve.
+-- Resolve runs every .scriptlib in Fusion\Scripts when it starts. The helper is Fusion\Tether\TetherClick.ps1
+-- (built-in Windows PowerShell, nothing to install) and ends by itself when this Resolve closes.
+-- Without that folder it does nothing and can be deleted.
+pcall(function()
+    local ffi = require("ffi")
+    if ffi.os ~= "Windows" then return end   -- Mac/Linux need no helper: Tether.fu reads the Alt key itself
+    ffi.cdef [[
+        typedef struct {
+            uint32_t cb; char *reserved, *desktop, *title;
+            uint32_t x, y, w, h, cw, ch, fill, flags;
+            uint16_t show, reserved2; void *reserved3, *hin, *hout, *herr;
+        } TETHER_STARTUPINFO;
+        typedef struct { void *process, *thread; uint32_t pid, tid; } TETHER_PROCESSINFO;
+        uint32_t GetModuleFileNameA(void *module, char *buf, uint32_t size);
+        uint32_t GetCurrentProcessId(void);
+        int CreateProcessA(const char *app, char *cmd, void *pa, void *ta, int inherit, uint32_t flags,
+                           void *env, const char *cwd, void *si, void *pi);
+        int CloseHandle(void *h);
+    ]]
+    local C = ffi.C
+
+    -- Resolve also runs this file in fuscript.exe, each time it starts a script: only Resolve itself starts the helper
+    local buf = ffi.new("char[1024]")
+    C.GetModuleFileNameA(nil, buf, 1023)
+    if not ffi.string(buf):match("\\[Rr]esolve%.exe$") then return end
+
+    -- The helper sits in the Tether folder next to this file's Scripts folder (<Fusion>\Scripts\this file,
+    -- <Fusion>\Tether\TetherClick.ps1), so it works from the user or the all-users Fusion folder.
+    local folders = {}
+    local here = debug and debug.getinfo and (debug.getinfo(1, "S").source or ""):match("^@(.*)[\\/][Ss]cripts[\\/][^\\/]+$")
+    if here then table.insert(folders, here .. "\\Tether") end
+    table.insert(folders, (os.getenv("PROGRAMDATA") or "C:\\ProgramData") .. "\\Blackmagic Design\\DaVinci Resolve\\Fusion\\Tether")
+    table.insert(folders, (os.getenv("APPDATA") or "") .. "\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\Tether")
+    local folder, script
+    for _, d in ipairs(folders) do
+        local f = io.open(d .. "\\TetherClick.ps1", "rb")
+        if f then f:close(); folder, script = d, d .. "\\TetherClick.ps1"; break end
+    end
+    if not script then return end   -- helper not installed
+
+    local ps = (os.getenv("SystemRoot") or "C:\\Windows") .. "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    local cmd = '"' .. ps .. '" -NoProfile -NonInteractive -InputFormat None -WindowStyle Hidden -ExecutionPolicy Bypass -File "'
+        .. script .. '" -ResolvePid ' .. tonumber(C.GetCurrentProcessId())
+    local si, pi = ffi.new("TETHER_STARTUPINFO"), ffi.new("TETHER_PROCESSINFO")
+    si.cb = ffi.sizeof(si)
+    -- 0x08000000 = no console window
+    if C.CreateProcessA(ps, ffi.new("char[?]", #cmd + 1, cmd), nil, nil, 0, 0x08000000, nil, folder, si, pi) ~= 0 then
+        C.CloseHandle(pi.process); C.CloseHandle(pi.thread)
+    end
+end)

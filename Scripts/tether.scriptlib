@@ -1,0 +1,17 @@
+-- Tether console shortcuts. Resolve loads every .scriptlib into its Lua scripts and the Console at startup.
+--   tetherclear()            clears every Tether group in the current comp, comment lines included
+--   tetherclear("selected")  only the selected nodes (a group left with one node is cleared too)
+--   tetherclear("project")   every Fusion comp on every timeline of the open project
+-- Each comp gets an undo step. The work is done by Scripts/Comp/Tether - Clear All Links.lua.
+-- plclear() is the old name and does the same. Works on Windows, Mac and Linux.
+-- Resolve runs this file in a scope of its own, so everything the Console or other scripts need goes through _G.
+function _G.tetherclear(scope, countOnly)
+    local f = fu or app
+    local c = f:GetCurrentComp() or comp
+    _G.TETHER_LOAD = true
+    local ok, run = pcall(dofile, f:MapPath("Scripts:Comp/Tether - Clear All Links.lua"))
+    _G.TETHER_LOAD = nil
+    if not ok or type(run) ~= "function" then print("[Tether] " .. tostring(run)) return end
+    return run(f, c, scope, countOnly)
+end
+_G.plclear = _G.tetherclear
