@@ -1,0 +1,172 @@
+-- Preset buttons in Fusion's Spline panel: starts them together with Resolve (by vizion1y - coded with Claude).
+-- Resolve runs every .scriptlib in Fusion\Scripts when it starts. This one only starts preset_buttons.py next to it;
+-- without that file it does nothing and can be deleted. How to install and turn off: see the top of preset_buttons.py.
+-- It also gives Resolve's Console (Lua) two commands:
+--   presetsoff()   takes the buttons out until Resolve starts again; Fusion's own row is back at once
+--   presetson()    brings them back without a restart
+--   presetsrow()   puts them into the row below the curves instead of Fusion's own buttons, or back into the list. It
+--                  counts at once and for every later start: it changes REPLACE_FUSION_ROW at the top of preset_buttons.py.
+--                  presetsrow(true) and presetsrow(false) say which of the two
+local function find()                                              -- where preset_buttons.py is, and what is needed to use such a path
+	local ffi = require("ffi")
+	for _, d in ipairs{
+		[[typedef struct {
+			uint32_t cb; void *reserved, *desktop, *title;
+			uint32_t x, y, w, h, cw, ch, fill, flags;
+			uint16_t show, reserved2; void *reserved3, *hin, *hout, *herr;
+		} PBTN_STARTUPINFO;]],
+		"typedef struct { void *process, *thread; uint32_t pid, tid; } PBTN_PROCESSINFO;",
+		[[uint32_t pbtn_module(void *module, uint16_t *buf, uint32_t size) __asm__("GetModuleFileNameW");]],
+		[[uint32_t pbtn_env(const uint16_t *name, uint16_t *buf, uint32_t size) __asm__("GetEnvironmentVariableW");]],
+		[[uint32_t pbtn_attributes(const uint16_t *path) __asm__("GetFileAttributesW");]],
+		[[int pbtn_run(const uint16_t *app, uint16_t *cmd, void *pa, void *ta, int inherit, uint32_t flags,
+			void *env, const uint16_t *cwd, void *si, void *pi) __asm__("CreateProcessW");]],
+		[[int pbtn_close(void *h) __asm__("CloseHandle");]],
+		[[int pbtn_wide(uint32_t from, uint32_t flags, const char *text, int size, uint16_t *buf, int room) __asm__("MultiByteToWideChar");]],
+	} do pcall(ffi.cdef, d) end
+	local C = ffi.C
+
+	-- Windows' own text format (UTF-16), so that a user name in any alphabet works. Paths are kept as lists of numbers.
+	local function join(...)
+		local r = {}
+		for _, part in ipairs{...} do
+			for i = 1, #part do r[#r + 1] = type(part) == "string" and part:byte(i) or part[i] end
+		end
+		return r
+	end
+	local function wide(list)
+		local b = ffi.new("uint16_t[?]", #list + 1)
+		for i, v in ipairs(list) do b[i - 1] = v end
+		return b
+	end
+	local function got(buf, n)
+		local r = {}
+		for i = 0, n - 1 do r[i + 1] = buf[i] end
+		return r
+	end
+	local buf, size = ffi.new("uint16_t[2048]"), 2048
+
+	-- Resolve also runs this file in fuscript.exe, each time it starts a script: only Resolve itself starts the buttons
+	local n = C.pbtn_module(nil, buf, size)
+	if n == 0 or n >= size then return end
+	local dir, name = got(buf, n), ""
+	while #dir > 0 and dir[#dir] ~= 92 do
+		local c = table.remove(dir)
+		name = (c < 128 and string.char(c) or "?") .. name
+	end
+	if name:lower() ~= "resolve.exe" then return end
+
+	-- the folder this file is in; if Resolve doesn't say where that is: Fusion\Scripts in AppData
+	local folder, file
+	local function try(list)
+		local f = join(list, "\\preset_buttons.py")
+		if not file and C.pbtn_attributes(wide(f)) ~= 0xFFFFFFFF then folder, file = list, f end
+	end
+	local source = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
+	local here = source:gsub("/", "\\"):match("^@(%a:\\.*)\\[^\\]+$")
+	if here then
+		for _, from in ipairs{ 65001, 0 } do      -- the text can be UTF-8 or in the PC's own alphabet
+			n = C.pbtn_wide(from, 0, here, #here, buf, size - 1)
+			if n > 0 then try(got(buf, n)) end
+		end
+	end
+	n = C.pbtn_env(wide(join("APPDATA")), buf, size)
+	if n > 0 and n < size then try(join(got(buf, n), "\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\Scripts")) end
+	if file then return file, folder, dir, C, wide, join end
+end
+local function start()
+	local file, folder, dir, C, wide, join = find()
+	if not file then return end
+	local ffi = require("ffi")
+	local python = join(dir, "ResolvePython\\ResolvePython.exe")
+	local si, pi = ffi.new("PBTN_STARTUPINFO"), ffi.new("PBTN_PROCESSINFO")
+	si.cb = ffi.sizeof(si)
+	-- 0x08000000 = no console window
+	if C.pbtn_run(wide(python), wide(join('"', python, '" "', file, '" --autostart')), nil, nil, 0, 0x08000000, nil, wide(folder), si, pi) ~= 0 then
+		C.pbtn_close(pi.process) C.pbtn_close(pi.thread)
+		return true
+	end
+end
+pcall(start)
+
+-- Resolve runs this file in a scope of its own: what the Console needs goes through _G
+local function windows()                                           -- the hidden windows of preset_buttons.py and of the buttons, nil: not running
+	local ffi = require("ffi")
+	pcall(ffi.cdef, [[void *pbtn_find(void *parent, void *after, const char *class, const char *title) __asm__("FindWindowExA");]])
+	pcall(ffi.cdef, [[int pbtn_post(void *window, uint32_t message, uintptr_t w, intptr_t l) __asm__("PostMessageA");]])
+	local function find(class)
+		local w = ffi.C.pbtn_find(ffi.cast("void*", ffi.cast("intptr_t", -3)), nil, class, nil)      -- -3: among the windows that only get messages
+		return w ~= nil and w or nil
+	end
+	return ffi.C, find("VizionPresetsHelper"), find("VizionPresetsUi")
+end
+local function command(f)
+	return function()
+		local ok, text = pcall(f)
+		print("Preset buttons: " .. (ok and text or "that didn't work, " .. tostring(text)))
+	end
+end
+_G.presetsoff = command(function()
+	local C, helper, buttons = windows()
+	if helper then C.pbtn_post(helper, 0x10, 0, 0)                 -- close: it takes the buttons out and ends
+	elseif buttons then C.pbtn_post(buttons, 0x8004, 0, 0)         -- nobody left to do it: the buttons take themselves out
+	else return "already off" end
+	return "off until Resolve starts again. presetson() brings them back now"
+end)
+_G.presetson = command(function()
+	local _, helper = windows()
+	if helper then return "already on" end
+	return start() and "on, they appear in a few seconds" or "preset_buttons.py could not be started"
+end)
+
+-- the line REPLACE_FUSION_ROW = ... in preset_buttons.py. on: true, false or nil for the other one -> what it is now, was it changed
+local function setting(on)
+	local file, _, _, C, wide, join = find()
+	if not file then error("preset_buttons.py was not found") end
+	local ffi = require("ffi")
+	for _, d in ipairs{
+		[[void *pbtn_fopen(const uint16_t *path, const uint16_t *mode) __asm__("_wfopen");]],
+		[[size_t pbtn_fread(void *buf, size_t size, size_t count, void *f) __asm__("fread");]],
+		[[size_t pbtn_fwrite(const void *buf, size_t size, size_t count, void *f) __asm__("fwrite");]],
+		[[int pbtn_fclose(void *f) __asm__("fclose");]],
+		[[int pbtn_move(const uint16_t *from, const uint16_t *to, uint32_t flags) __asm__("MoveFileExW");]],
+	} do pcall(ffi.cdef, d) end
+	local crt = ffi.load("ucrtbase")
+	local function read(path)
+		local f = crt.pbtn_fopen(wide(path), wide(join("rb")))
+		if f == nil then error("preset_buttons.py can't be read") end
+		local buf, t = ffi.new("char[65536]"), {}
+		while true do
+			local n = tonumber(crt.pbtn_fread(buf, 1, 65536, f))
+			if n == 0 then break end
+			t[#t + 1] = ffi.string(buf, n)
+		end
+		crt.pbtn_fclose(f)
+		return table.concat(t)
+	end
+	local text = read(file)
+	local from, to, before, word = text:find("(\n[ \t]*REPLACE_FUSION_ROW[ \t]*=[ \t]*)(%a+)")
+	if word ~= "True" and word ~= "False" then error("the line REPLACE_FUSION_ROW = True or False is missing in preset_buttons.py") end
+	if on == nil then on = word == "False" end
+	if on == (word == "True") then return on, false end
+	text = text:sub(1, from - 1) .. before .. (on and "True" or "False") .. text:sub(to + 1)
+	local new = join(file, ".new")                                 -- complete first, then in one step in the place of the old one
+	local f = crt.pbtn_fopen(wide(new), wide(join("wb")))
+	if f == nil then error("preset_buttons.py can't be changed") end
+	local n = tonumber(crt.pbtn_fwrite(text, 1, #text, f))
+	if crt.pbtn_fclose(f) ~= 0 or n ~= #text or read(new) ~= text or C.pbtn_move(wide(new), wide(file), 9) == 0 then
+		error("preset_buttons.py can't be changed")
+	end
+	return on, true
+end
+_G.presetsrow = function(on)
+	command(function()
+		if on ~= nil and type(on) ~= "boolean" then return "presetsrow() switches, presetsrow(true) and presetsrow(false) say which" end
+		local now, changed = setting(on)
+		local C, helper = windows()
+		if helper then C.pbtn_post(helper, 0x8006, now and 1 or 0, 0) end
+		local place = now and "in the row below the curves" or "in the list, Fusion's own row stays"
+		if not helper then return "off right now. With presetson() or after the next start: " .. place end
+		return (changed and "now " or "already ") .. place .. ", also after the next start"
+	end)()
+end
