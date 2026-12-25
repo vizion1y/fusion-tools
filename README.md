@@ -2,7 +2,31 @@
 
 Fuses, scripts and node defaults for Fusion.
 
-Copy the files into the matching folder in your Fusion folder and restart Resolve:
+## Download
+
+| Tool | What it does | Download |
+|---|---|---|
+| [Text Jitter](#text-jitter) | Randomizes characters, words or lines of a text | [Text-Jitter.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Text-Jitter.zip) |
+| [Text Scramble Range](#text-scramble-range) | Scrambles the characters in a range of a text | [Text-Scramble-Range.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Text-Scramble-Range.zip) |
+| [Retime Modifier](#retime-modifier) | Keyframable speed for TimeStretcher | [Retime-Modifier.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Retime-Modifier.zip) |
+| [Time Stretcher Subframe](#time-stretcher-subframe) | Retimes with fractional source times | [Time-Stretcher-Subframe.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Time-Stretcher-Subframe.zip) |
+| [Polyline Morph](#polyline-morph) | Morphs through several polygons | [Polyline-Morph.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Polyline-Morph.zip) |
+| [Recenter Polygon](#recenter-polygon) | Centers a polygon without moving its shape | [Recenter-Polygon.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Recenter-Polygon.zip) |
+| [Recenter button](#polylinemask_polygon--spolygon_spolygon) | Recenter Polygon as a button on every new polygon | [Recenter-Button.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Recenter-Button.zip) |
+| [Normalize Splines](#normalize-splines) | Shows curves with different ranges on the same scale | [Normalize-Splines.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Normalize-Splines.zip) |
+| [Text to Shape](#text-to-shape) | Turns Text+ and sText into editable shapes | [Text-to-Shape.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Text-to-Shape.zip) |
+| [Tether](#tether) | Links nodes so you can select and animate them together | [Tether.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Tether.zip) |
+| [Preset Buttons](#preset-buttons) | Easing presets in the Spline panel (Windows, Resolve Studio) | [Preset-Buttons.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Preset-Buttons.zip) |
+
+Want everything? [Download all tools](https://github.com/vizion1y/fusion-tools/archive/refs/heads/main.zip).
+
+## Install
+
+1. Unzip the download.
+2. Copy the folders inside it (such as `Scripts` or `Fuses`) into your Fusion folder. If asked, merge them with the ones already there.
+3. Restart Resolve.
+
+Your Fusion folder:
 - Windows: `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\`
 - Mac: `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/`
 - Linux: `~/.local/share/DaVinciResolve/Fusion/`
@@ -53,7 +77,7 @@ Links nodes into groups, so you can animate them together. Alt+click a linked no
 - **Workspace → Scripts → Comp** has the same actions as Tether scripts, plus Clear All Links.
 - `tetherclear()` in the Console clears every link in the comp. `tetherclear("selected")` clears only the selected nodes, and `tetherclear("project")` clears every comp in the project.
 
-Tether needs its files from `Config`, `Scripts` (with `Comp` and `Tool`) and `Tether`, each copied into the matching folder:
+[Tether.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Tether.zip) has all of its files in the right folders. If you copy them by hand instead, it needs every one of these:
 - `Config/Tether.fu`
 - `Scripts/tether.scriptlib` and `Scripts/tether-click.scriptlib`
 - `Scripts/Comp/Tether - *.lua` (5 files) and `Scripts/Tool/Tether - Select Linked.lua`
@@ -73,7 +97,7 @@ Puts easing presets as buttons into Fusion's Spline panel. Check a curve in the 
 - **Swap or add preset files:** your presets are saved in `%APPDATA%\vizion1y-curvepresets\presets.json`. Replace that file, or put more preset files next to it (any name ending in `.json`). The buttons show the presets from all of them right away and leave out duplicates. Only `presets.json` is ever changed.
 - `presetsoff()` in the Console (Lua) turns the buttons off until Resolve starts again, and `presetson()` brings them back right away.
 
-Copy both files into `Scripts`: `preset_buttons.py` and `preset-buttons.scriptlib`. In Resolve, set **Preferences → System → General → External scripting using** to **Local**, then restart.
+[Preset-Buttons.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Preset-Buttons.zip) has the two files it needs, `preset_buttons.py` and `preset-buttons.scriptlib`. Both go into `Scripts`. In Resolve, set **Preferences → System → General → External scripting using** to **Local**, then restart.
 
 The buttons sit in the panel's list. To put them in the row below the curves instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `preset_buttons.py`, which you can also set by hand.
 
@@ -82,6 +106,6 @@ Windows and Resolve Studio only. It relies on undocumented parts of Fusion and h
 ## Defaults
 
 ### PolylineMask_Polygon / sPolygon_sPolygon
-Adds a **Recenter** button to every new Polygon and sPolygon node. Needs Recenter Polygon.
+Adds a **Recenter** button to every new Polygon and sPolygon node. [Recenter-Button.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Recenter-Button.zip) includes the Recenter Polygon script it needs. It replaces your own default for these two nodes, if you saved one.
 
 MIT license.
