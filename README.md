@@ -70,6 +70,7 @@ Puts easing presets as buttons into Fusion's Spline panel. Check a curve in the 
 - **Shift+click** applies the inverse easing, so Ease in becomes Ease out.
 - **Plus** saves the curve of the selected keyframes as your own preset. Right-click your own presets to rename or remove them.
 - **Drag** a preset to another place to rearrange them.
+- **Swap or add preset files:** your presets are saved in `%APPDATA%\vizion1y-curvepresets\presets.json`. Replace that file, or put more preset files next to it (any name ending in `.json`). The buttons show the presets from all of them right away and leave out duplicates. Only `presets.json` is ever changed.
 - `presetsoff()` in the Console (Lua) turns the buttons off until Resolve starts again, and `presetson()` brings them back right away.
 
 Copy both files into `Scripts`: `preset_buttons.py` and `preset-buttons.scriptlib`. In Resolve, set **Preferences → System → General → External scripting using** to **Local**, then restart.
