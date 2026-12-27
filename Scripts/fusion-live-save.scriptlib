@@ -1,0 +1,87 @@
+-- Fusion Live Save: starts it together with Resolve (by vizion1y - coded with Claude).
+-- Resolve runs every .scriptlib in Fusion\Scripts when it starts. This one only starts fusion_live_save.py next to it;
+-- without that file it does nothing and can be deleted. What it does and how to turn it off: see the top of that file.
+-- In Resolve's Console (Lua): livesaveoff() until the next start, livesaveon() brings it back.
+local function start()
+	local ffi = require("ffi")
+	for _, d in ipairs{
+		[[typedef struct {
+			uint32_t cb; void *reserved, *desktop, *title;
+			uint32_t x, y, w, h, cw, ch, fill, flags;
+			uint16_t show, reserved2; void *reserved3, *hin, *hout, *herr;
+		} FLSV_STARTUPINFO;]],
+		"typedef struct { void *process, *thread; uint32_t pid, tid; } FLSV_PROCESSINFO;",
+		[[uint32_t flsv_module(void *module, uint16_t *buf, uint32_t size) __asm__("GetModuleFileNameW");]],
+		[[uint32_t flsv_env(const uint16_t *name, uint16_t *buf, uint32_t size) __asm__("GetEnvironmentVariableW");]],
+		[[uint32_t flsv_attributes(const uint16_t *path) __asm__("GetFileAttributesW");]],
+		[[uint32_t flsv_pid(void) __asm__("GetCurrentProcessId");]],
+		[[int flsv_run(const uint16_t *app, uint16_t *cmd, void *pa, void *ta, int inherit, uint32_t flags,
+			void *env, const uint16_t *cwd, void *si, void *pi) __asm__("CreateProcessW");]],
+		[[int flsv_close(void *h) __asm__("CloseHandle");]],
+	} do pcall(ffi.cdef, d) end
+	local C = ffi.C
+
+	-- paths as lists of UTF-16 numbers, so that a user name in any alphabet works
+	local function join(...)
+		local r = {}
+		for _, part in ipairs{...} do
+			for i = 1, #part do r[#r + 1] = type(part) == "string" and part:byte(i) or part[i] end
+		end
+		return r
+	end
+	local function wide(list)
+		local b = ffi.new("uint16_t[?]", #list + 1)
+		for i, v in ipairs(list) do b[i - 1] = v end
+		return b
+	end
+	local buf, size = ffi.new("uint16_t[2048]"), 2048
+	local function got(n)
+		local r = {}
+		for i = 0, n - 1 do r[i + 1] = buf[i] end
+		return r
+	end
+
+	-- Resolve also runs this file in fuscript.exe, each time it starts a script: only Resolve itself starts it
+	local n = C.flsv_module(nil, buf, size)
+	if n == 0 or n >= size then return end
+	local dir, name = got(n), ""
+	while #dir > 0 and dir[#dir] ~= 92 do
+		local c = table.remove(dir)
+		name = (c < 128 and string.char(c) or "?") .. name
+	end
+	if name:lower() ~= "resolve.exe" then return end
+
+	n = C.flsv_env(wide(join("APPDATA")), buf, size)
+	if n == 0 or n >= size then return end
+	local folder = join(got(n), "\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\Scripts")
+	local file = join(folder, "\\fusion_live_save.py")
+	if C.flsv_attributes(wide(file)) == 0xFFFFFFFF then return end
+	local python = join(dir, "ResolvePython\\ResolvePython.exe")
+	local si, pi = ffi.new("FLSV_STARTUPINFO"), ffi.new("FLSV_PROCESSINFO")
+	si.cb = ffi.sizeof(si)
+	local command = join('"', python, '" "', file, '" --pid ' .. tostring(C.flsv_pid()))
+	if C.flsv_run(wide(python), wide(command), nil, nil, 0, 0x08000000, nil, wide(folder), si, pi) ~= 0 then      -- no console window
+		C.flsv_close(pi.process) C.flsv_close(pi.thread)
+		return true
+	end
+end
+pcall(start)
+
+-- Resolve runs this file in a scope of its own: what the Console needs goes through _G
+local function window()
+	local ffi = require("ffi")
+	pcall(ffi.cdef, [[void *flsv_find(void *parent, void *after, const char *class, const char *title) __asm__("FindWindowExA");]])
+	pcall(ffi.cdef, [[int flsv_post(void *window, uint32_t message, uintptr_t w, intptr_t l) __asm__("PostMessageA");]])
+	local w = ffi.C.flsv_find(ffi.cast("void*", ffi.cast("intptr_t", -3)), nil, "FusionLiveSaveHelper", nil)
+	return w ~= nil and w or nil, ffi.C
+end
+_G.livesaveoff = function()
+	local w, C = window()
+	if w then C.flsv_post(w, 0x10, 0, 0) end
+	print("Fusion Live Save: " .. (w and "off until Resolve starts again. livesaveon() brings it back" or "already off"))
+end
+_G.livesaveon = function()
+	local ok, started
+	if not window() then ok, started = pcall(start) else started = "already" end
+	print("Fusion Live Save: " .. (started == "already" and "already on" or ok and started and "on" or "fusion_live_save.py could not be started"))
+end

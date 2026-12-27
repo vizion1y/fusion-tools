@@ -19,6 +19,7 @@ Fuses, scripts and node defaults for Fusion.
 | [Text to Shape](#text-to-shape) | Turns Text+ and sText into editable shapes | [Text-to-Shape.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Text-to-Shape.zip) |
 | [Tether](#tether) | Links nodes so you can select and animate them together | [Tether.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Tether.zip) |
 | [Spline Presets](#spline-presets) | Easing presets in the Spline panel (Windows, Resolve Studio) | [Spline-Presets.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Spline-Presets.zip) |
+| [Fusion Live Save](#fusion-live-save) | Saves your Fusion changes by itself (Windows, Resolve Studio) | [Fusion-Live-Save.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Fusion-Live-Save.zip) |
 
 Want everything? [Download all tools](https://github.com/vizion1y/fusion-tools/archive/refs/heads/main.zip).
 
@@ -106,6 +107,22 @@ This was called Preset Buttons before. If you have that version, close Resolve a
 The buttons sit [in the panel's list](https://github.com/user-attachments/assets/2ad5e261-42dc-4d5d-af56-c5aa4edeaea4). To put them [in the row below the curves](https://github.com/user-attachments/assets/f3081a2c-338e-4934-b996-866f2179310b) instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `spline_presets.py`, which you can also set by hand.
 
 Windows and Resolve Studio only. It relies on undocumented parts of Fusion and has only been run in DaVinci Resolve Studio 21.1.1 on one PC, so save your work and try it in an empty project first, also after a Resolve update.
+
+## Fusion Live Save
+
+Saves your Fusion changes by itself. Resolve's own Live Save stores what you do on the timeline right away, but doesn't notice changes on the Fusion page. This wakes it up about 3 seconds after you stop working in Fusion, and Live Save then stores your comp too, without a window.
+
+- It doesn't start a save while you hold a mouse button, during playback or renders, or while a dialog is open.
+- After each save it checks that Resolve really stored the comp. If not, it quietly tries again. Only when that keeps failing for 5 minutes does a line at the top of Resolve ask you to press Ctrl+S.
+- `livesaveoff()` in the Console (Lua) turns it off until Resolve starts again, and `livesaveon()` brings it back right away.
+- To wake up Live Save it writes a small hidden label into the timeline's third-party metadata. It's always the same one, and it doesn't show up in your undo list or markers.
+- It only notices that you clicked or pressed a key in Resolve, not which key. What it saved is listed in `%TEMP%\fusion-live-save.log`.
+
+[Fusion-Live-Save.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Fusion-Live-Save.zip) has the two files it needs, `fusion_live_save.py` and `fusion-live-save.scriptlib`. Both go into `Scripts`. In Resolve, set **Preferences → System → General → External scripting using** to **Local** and leave Live Save on (**Preferences → User → Project Save and Load**), then restart.
+
+It needs Windows and Resolve Studio: it relies on Windows to see when you pause, and the free version doesn't let outside programs connect. A new project has to be saved once by hand first, so it has a name.
+
+Tested in DaVinci Resolve Studio 21.1.1 on one PC. Keep Resolve's project backups on, and try it in an empty project first.
 
 ## Defaults
 
