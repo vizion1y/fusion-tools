@@ -12,6 +12,7 @@ Fuses, scripts and node defaults for Fusion.
 | [Text Scramble Range](#text-scramble-range) | Scrambles the characters in a range of a text | [Text-Scramble-Range.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Text-Scramble-Range.zip) |
 | [Retime Modifier](#retime-modifier) | Keyframable speed for TimeStretcher | [Retime-Modifier.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Retime-Modifier.zip) |
 | [Time Stretcher Subframe](#time-stretcher-subframe) | Retimes with fractional source times | [Time-Stretcher-Subframe.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Time-Stretcher-Subframe.zip) |
+| [Overshoot Bounce](#overshoot-bounce) | Overshoot, bounce and anticipation on top of your keyframes | [Overshoot-Bounce.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Overshoot-Bounce.zip) |
 | [Polyline Morph](#polyline-morph) | Morphs through several polygons | [Polyline-Morph.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Polyline-Morph.zip) |
 | [Recenter Polygon](#recenter-polygon) | Centers a polygon without moving its shape | [Recenter-Polygon.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Recenter-Polygon.zip) |
 | [Recenter button](#polylinemask_polygon--spolygon_spolygon) | Recenter Polygon as a button on every new polygon | [Recenter-Button.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Recenter-Button.zip) |
@@ -49,6 +50,29 @@ Apply it with right-click on Source Time → **Modify With → TimeSpeedModifier
 
 ### Time Stretcher Subframe
 Retimes with subframe (fractional) source times.
+
+### Overshoot Bounce
+A modifier that adds overshoot, bounce or anticipation (a small pull back before the move) on top of the keyframes a control already has. Your keyframes and their easing stay as they are, and you can keep editing them. When you remove the modifier, your own spline goes back on the control.
+Apply it with right-click on a keyframed control → **Insert → Overshoot Bounce**. It works on number controls such as Size or Angle, and on positions such as Center, where the motion follows the path.
+
+- **Add Effect** combines up to four effects in one modifier. You can also stack modifiers.
+- **Finish on the Keyframe** is on by default, so the effect ends on your keyframe. Switch it off to let it swing on after the keyframe.
+- **Invert** mirrors the effect in time, so it builds up at the first keyframe and the move then arrives normally at the second.
+- With more than one move, checkboxes let you choose which moves get the effect.
+- **Randomness** makes the moves differ from each other.
+- The Inspector shows a picture of the finished curve, and so does the Spline editor.
+
+It needs both files, `OvershootBounce.fuse` (numbers) and `OvershootBouncePoint.fuse` (positions). Before you delete them, remove the modifier from your comps. Otherwise Resolve can't find it when it opens those comps.
+
+Tested in DaVinci Resolve Studio 21.1.1 on one Windows PC. Not tested yet:
+- The free version of Resolve. It's written to work there too.
+- Mac and Linux.
+- Rendering from the Deliver page. Compare a short render with your preview first.
+- Dragging a spline handle with the mouse and then removing the modifier. This was only checked with handles changed by a script, so look at your curve after removing it.
+
+Known limits:
+- On a control with an XY Path, the finished curve doesn't show in the Spline editor.
+- On a path, the Modifiers tab also lists a helper with a name ending in Curve. It belongs to the modifier, so leave it there.
 
 ## Scripts (Comp)
 

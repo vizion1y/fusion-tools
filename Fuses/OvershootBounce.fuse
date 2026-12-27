@@ -1,0 +1,3052 @@
+-- Overshoot Bounce, by vizion1y - coded with Claude
+--
+-- A modifier that adds overshoot, bounce or anticipation on top of the keyframes a control already has.
+-- Your keyframes are never changed. If you remove the modifier, your own spline goes back
+-- on the control.
+--
+-- There are two files with the same code: OvershootBounce.fuse for numbers and
+-- OvershootBouncePoint.fuse for positions. Only the next line differs.
+local POINT = false
+
+local DATATYPE = POINT and "Point" or "Number"
+local EFFECTS = 4      -- how many effects one modifier can hold
+local SLOTS = 16       -- checkboxes per effect; the last one also stands for all later moves
+
+FuRegisterClass(POINT and "OvershootBouncePoint" or "OvershootBounce", CT_Modifier, {
+	REGS_Name = "Overshoot Bounce",
+	-- no REGS_Category: like Fusion's own modifiers it then stands directly in the menus, not in a subfolder
+	REGS_OpIconString = "OvB",
+	REGS_OpDescription = "Adds overshoot, bounce or anticipation on top of your keyframes",
+	REGID_DataType = DATATYPE,
+	REGID_InputDataType = DATATYPE,
+	REG_TimeVariant = true,
+	REGB_Temporal = true,
+	REG_OpNoMask = true,
+	REG_NoBlendCtrls = true,
+	REG_NoObjMatCtrls = true,
+	REG_NoMotionBlurCtrls = true,
+	REG_NoPreCalcProcess = true,
+	REG_Version = 100,
+	})
+
+--------------------------------------------------------------------------------------------
+-- MOTION. Plain Lua without any Fusion calls, so it can be tested on its own.
+--
+-- get(t)   x, y of the keyframed curve at frame t (y is 0 for a number)
+-- keys     sorted list of key times
+-- effects  list of { on, mode = "Overshoot"/"Bounce"/"Anticipation", pick = function(number of
+--          the move) that says if the effect plays on it, amount, count (how many swings or
+--          bounces), settle (frames, only without finish), part (0 to 1, how much of the move it
+--          takes: the settling with finish, the pulling back) }
+-- opts     { finish = the effect is over at the end key, same = every move equally strong,
+--          random = 0 to 1, seed, invert = the effects are mirrored in time: they play at the start of
+--          the move, growing, and it arrives normally. The easing of the move itself stays }
+--
+-- A "move" is a stretch between two keys in which the value changes.
+-- The effect is not added on top of a move that already came to a stop, that would look like a
+-- push. The move itself is played differently: a swing or bounce is reached at the speed it goes on
+-- with, and after pulling back the whole move starts from there. Only where the value is at which
+-- time changes, not the way it takes.
+-- With finish the move also runs faster, so it arrives early, and the swings or bounces fill the
+-- rest of the time up to the key. All keys keep exactly their value and time.
+-- Without it the move arrives at the key and the swings or bounces come after it.
+--------------------------------------------------------------------------------------------
+-- how strong each type is at amount 1, as part of the distance moved
+local SWING, HOP, PULL = 0.15, 0.25, 0.1
+local CALM = 1.2         -- how fast the swings get smaller: 1 = evenly, more = faster at first
+-- how fast a move may arrive, compared to its average speed. Slower than the first number and a bounce
+-- would glide into the value, faster than the others and the move would seem to wait first
+local SOFT, HARD, SWIFT, SWIFTEST = 2, 3, 2, 2.6
+local KICK = 1.15      -- how fast a hop may start, compared to the fastest the move may arrive
+local SNAP = 1.35      -- how much faster it lets go after pulling back, 1 = as fast as the keyframes
+-- how a move picks up speed for a swing or bounce at its end: over which part of it, how much of its own speed
+-- it keeps while it holds back for that, and how much of the way has to be done before its easing is cut off
+local LEAD, FLOW, KEEP = 0.45, 0.6, 0.85
+local SOFTER = 1.4      -- how much faster than the move arrives a swing may start
+local STOP = 0.1       -- a move ends at a key when it goes on slower than this part of its speed
+
+local floor, sqrt, sin, abs, min, max = math.floor, math.sqrt, math.sin, math.abs, math.min, math.max
+
+-- three numbers from -1 to 1 that are always the same for the same seed, effect and move
+local function dice(seed, effect, move)
+	local h = (floor(seed) * 7919 + effect * 104729 + move * 1299721 + 12345) % 2147483647
+	local r = {}
+	for i = 1, 6 do
+		h = (h * 16807 + (h % 46337) * (h % 46349) + 11) % 2147483647
+		if i > 3 then r[i - 3] = h / 2147483647 * 2 - 1 end
+	end
+	return r[1], r[2], r[3]
+end
+
+-- For a curved path: WAYS[get] = { along = how far along the path at frame t, path = the place that far
+-- along, also before its start and past its end }. The motion is then worked out for how far along it is,
+-- so that swings, bounces and pulling back all run on the path itself
+local WAYS = setmetatable({}, { __mode = "k" })
+
+local function newMotion(get, keys, effects, opts)
+	local way = WAYS[get]
+	if opts and opts.invert then
+		-- the effects are played on the curve as it runs backwards, and that is turned around again
+		local o, n, back = {}, #keys, { guessed = keys.guessed, example = keys.example }
+		for k, v in pairs(opts) do o[k] = v end
+		o.invert = nil
+		for i = 1, n do back[i] = -keys[n + 1 - i] end
+		local plain, turned = newMotion(get, keys, effects, o), nil
+		local list = {}
+		for i, e in ipairs(effects) do
+			list[i] = setmetatable({ pick = function(k)
+				-- the moves count from the other end. A last one that is still moving is none
+				k = #turned.moves + 1 - k
+				return k <= #plain.moves and (#plain.moves == 1 or not e.pick or e.pick(k))
+			end }, { __index = e })
+		end
+		local function from(t) return get(-t) end
+		if way then WAYS[from] = { along = function(t) return way.along(-t) end, path = way.path } end
+		turned = newMotion(from, back, list, o)
+		local M = setmetatable({ inverted = true }, { __index = plain })
+		function M.extra(T)
+			if #plain.moves == 0 then return 0, 0 end
+			return turned.extra(-T)
+		end
+		if way then
+			function M.far(T)
+				if #plain.moves == 0 then return 0, 0 end
+				return turned.far(-T)
+			end
+		end
+		function M.extraTime(j)
+			local p, q, r, s = turned.extraTime(n + 2 - j)
+			if p then return -q, -p, -s, -r end
+		end
+		return M
+	end
+	if way then
+		local M = newMotion(way.along, keys, effects, opts)
+		local extra = M.extra
+		M.far = extra
+		function M.extra(T)
+			local h = extra(T)
+			if h == 0 then return 0, 0 end
+			local p = way.along(T)
+			local x0, y0 = way.path(p)
+			local x1, y1 = way.path(p + h)
+			return x1 - x0, y1 - y0
+		end
+		return M
+	end
+	local M = {}
+	local n = #keys
+	opts = opts or {}
+	local random = max(0, min(1, opts.random or 0))
+	local finish = opts.finish
+
+	-- top speed between key j-1 and key j, per frame; 0 when nothing moves
+	local tops = {}
+	local function top(j)
+		if j < 2 or j > n then return 0 end
+		if tops[j] then return tops[j] end
+		local a, b = keys[j - 1], keys[j]
+		local steps = max(8, min(48, math.ceil(b - a)))
+		local d = (b - a) / steps
+		local x0, y0 = get(a)
+		local size, best = abs(x0) + abs(y0), 0
+		for i = 1, steps do
+			local x, y = get(a + i * d)
+			local s = sqrt((x - x0) ^ 2 + (y - y0) ^ 2) / d
+			if s > best then best = s end
+			size = max(size, abs(x) + abs(y))
+			x0, y0 = x, y
+		end
+		if best * (b - a) < 1e-7 * (1 + size) then best = 0 end
+		tops[j] = best
+		return best
+	end
+
+	-- the moves, as numbers of the key they end at. A curve that is still moving at its last
+	-- known frame has no end there, so that part is no move
+	M.moves = {}
+	local number = {}
+	for j = 2, n do
+		if top(j) > 0 and not (j == n and keys.open) then
+			M.moves[#M.moves + 1] = j
+			number[j] = #M.moves
+		end
+	end
+
+	-- does the motion stop or turn around at key j?
+	local ends = {}
+	local function endsAt(j)
+		if ends[j] ~= nil then return ends[j] end
+		local r = false
+		if j >= 2 and top(j) > 0 then
+			if j == n then
+				r = not keys.open
+			elseif top(j + 1) == 0 then
+				r = true
+			else
+				local t, d = keys[j], 0.1
+				local x, y = get(t)
+				local xa, ya = get(t - d)
+				local xb, yb = get(t + d)
+				local ax, ay, bx, by = (x - xa) / d, (y - ya) / d, (xb - x) / d, (yb - y) / d
+				local slow = min(sqrt(ax * ax + ay * ay), sqrt(bx * bx + by * by))
+				r = ax * bx + ay * by <= 0 or slow < STOP * top(j)
+			end
+		end
+		ends[j] = r
+		return r
+	end
+	M.endsAt = endsAt
+
+	-- does effect number i play on the move that ends at key j? With only one move there is
+	-- nothing to choose
+	local picked = {}
+	local function plays(i, j)
+		local id = i * 100000 + j
+		if picked[id] == nil then
+			local e = effects[i]
+			picked[id] = (e.on and number[j] and (#M.moves == 1 or not e.pick or e.pick(number[j]))) and true or false
+		end
+		return picked[id]
+	end
+	M.plays = plays
+	function M.busy(j)
+		for i = 1, #effects do if plays(i, j) then return true end end
+		return false
+	end
+	local function lands(j)
+		for i, e in ipairs(effects) do if e.mode ~= "Anticipation" and plays(i, j) then return true end end
+		return false
+	end
+
+	-- can a move start at key j, or does it only run through it?
+	local function fresh(j)
+		return j <= 1 or top(j) == 0 or endsAt(j) or lands(j)
+	end
+
+	-- strength, number of swings and length (1 = as set) of effect i on this move, with the
+	-- randomness in it. The length varies least, so that the moves still arrive alike
+	local function settings(i, j)
+		local e = effects[i]
+		if random == 0 then return 1, e.count, 1 end
+		local a, b, c = dice(opts.seed or 0, i, number[j])
+		-- a low bounce is a short one
+		if e.mode == "Bounce" then b, c = 0.6 * (b - a), 0.5 * (a + c) end
+		return 1 + 0.6 * random * a, e.count + random * b, 1 + 0.2 * random * c
+	end
+
+	-- the first key of the next move after key j, if there is one
+	local function nextMove(j)
+		for m = j + 1, n do if top(m) > 0 then return m - 1 end end
+	end
+
+	-- how many frames of the move to key j are used for pulling back
+	local function pulling(j)
+		local r = 0
+		for i, e in ipairs(effects) do
+			if e.mode == "Anticipation" and e.amount > 0 and plays(i, j) then
+				local _, _, long = settings(i, j)
+				r = max(r, min(0.5, e.part * long) * (keys[j] - keys[j - 1]))
+			end
+		end
+		return r
+	end
+
+	-- how many frames effect i gets for settling after the move to key j has arrived
+	local function rest(i, j)
+		local e, _, _, long = effects[i], settings(i, j)
+		if finish then return (keys[j] - keys[j - 1] - pulling(j)) * max(0.1, min(0.9, e.part * long * min(1, 5 * e.amount))) end
+		local r, m = e.settle * long, nextMove(j)
+		-- it is over before the next move starts, unless there is next to no time
+		if m and keys[m] - keys[j] >= 6 then r = min(r, keys[m] - keys[j]) end
+		return r
+	end
+
+	-- the frame at which the move that ends at key j arrives
+	local arrivals = {}
+	local function arrival(j)
+		if not finish then return keys[j] end
+		if not arrivals[j] then
+			local a, c, r, whole = keys[j - 1], keys[j], 0, false
+			for i, e in ipairs(effects) do
+				if e.mode ~= "Anticipation" and e.amount > 0 and plays(i, j) then
+					r, whole = max(r, rest(i, j)), whole or e.mode == "Bounce"
+				end
+			end
+			local b = c - r
+			-- a hit has to be on a whole frame to be seen
+			if whole and c - a >= 4 then b = max(a + 1, min(c - 2, floor(b + 0.5))) end
+			arrivals[j] = b
+		end
+		return arrivals[j]
+	end
+
+	-- the way of the move to key j: how far it has come at which time, and where it is then
+	local shapes = {}
+	local function shape(j)
+		if shapes[j] then return shapes[j] end
+		local a, c = keys[j - 1], keys[j]
+		local steps = max(48, min(240, math.ceil(c - a)))
+		local X, Y, L = {}, {}, { [0] = 0 }
+		X[0], Y[0] = get(a)
+		for k = 1, steps do
+			X[k], Y[k] = get(k == steps and c or a + (c - a) * k / steps)
+			L[k] = L[k - 1] + sqrt((X[k] - X[k - 1]) ^ 2 + (Y[k] - Y[k - 1]) ^ 2)
+		end
+		local w = { len = L[steps], ux = 0, uy = 0 }
+		-- the direction at the end
+		for k = 1, steps do
+			local d = L[k] - L[k - 1]
+			if d > w.len * 1e-6 then w.ux, w.uy = (X[k] - X[k - 1]) / d, (Y[k] - Y[k - 1]) / d end
+			if Y[k] ~= Y[0] then w.bends = true end
+		end
+		w.first = L[1] / w.len * steps
+		-- how much of the way is done at u = 0 to 1 of the time
+		function w.ease(u)
+			local p = max(0, min(1, u)) * steps
+			local k = min(floor(p), steps - 1)
+			return (L[k] + (L[k + 1] - L[k]) * (p - k)) / w.len
+		end
+		-- To swing or bounce at the end the move may have to arrive faster than it does by itself. It keeps
+		-- its own easing for that and only holds back a little in the last part of it, to pick up speed from
+		-- there, as far as that goes without slowing down much. With finish it arrives earlier than the key
+		-- anyway, and then the last bit of an easing that slows down is left out as well.
+		-- Gives how much of the easing is used (1 = all of it), its speed there and the speed it arrives with
+		function w.arrive(want, finish)
+			local bestStop, bestLast, best = 1, -1, 0
+			for cut = 0, finish and 25 or 0 do
+				local m = floor(steps * (1 - cut / 50) + 0.5)
+				local done, stop = L[m] / w.len, m / steps
+				if cut > 0 and done < KEEP then break end
+				local scale = m / L[m]                 -- as if this part was the whole move
+				local last = (L[m] - L[m - 1]) * scale
+				local reach = 9
+				for k = floor(m * (1 - LEAD)) + 1, m do
+					local u = ((k - 0.5) / m - 1 + LEAD) / LEAD
+					if u > 0 and u < 0.66 then reach = min(reach, last + (1 - FLOW) * (L[k] - L[k - 1]) * scale / (2 * u - 3 * u * u)) end
+				end
+				if last > bestLast * 1.001 then bestStop, bestLast, best = stop, last, reach end
+				if last >= want then break end
+			end
+			return bestStop, bestLast, max(bestLast, min(want, best))
+		end
+		-- the straight way from start to end, for pulling back
+		local dx, dy = X[steps] - X[0], Y[steps] - Y[0]
+		local d = sqrt(dx * dx + dy * dy)
+		w.dist = d > 1e-9 * (1 + abs(X[0]) + abs(Y[0])) and d or 0
+		if w.dist > 0 then dx, dy = dx / d, dy / d end
+		-- a position pulls back in the direction it leaves in
+		if w.bends then
+			for k = 1, steps do
+				local l = L[k] - L[k - 1]
+				if l > w.len * 1e-6 then dx, dy = (X[k] - X[k - 1]) / l, (Y[k] - Y[k - 1]) / l break end
+			end
+		end
+		-- the place after q of the way, before the start when q is below 0
+		function w.at(q)
+			if q <= 0 then return X[0] + dx * q, Y[0] + dy * q end
+			if q >= w.len then return X[steps], Y[steps] end
+			local p, r = 0, steps
+			while r - p > 1 do
+				local m = floor((p + r) / 2)
+				if L[m] <= q then p = m else r = m end
+			end
+			local u = (q - L[p]) / max(1e-300, L[r] - L[p])
+			return X[p] + (X[r] - X[p]) * u, Y[p] + (Y[r] - Y[p]) * u
+		end
+		-- h past the end: straight on. Back from the end: the way it came
+		function w.off(h)
+			if h >= 0 or not w.bends then return w.ux * h, w.uy * h end
+			local x, y = w.at(w.len + h)
+			return x - X[steps], y - Y[steps]
+		end
+		shapes[j] = w
+		return w
+	end
+
+	-- the distance that counts for the strength. A move that runs through some keys counts from
+	-- where it started; with "same strength" it is the longest one of that effect
+	local function dist(j)
+		local s = j - 1
+		if not finish then while not fresh(s) do s = s - 1 end end
+		if s == j - 1 then return shape(j).dist end
+		local x0, y0 = get(keys[s])
+		local x1, y1 = get(keys[j])
+		return sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2)
+	end
+	local longest = {}
+	local function size(i, j)
+		if not opts.same then return dist(j) end
+		if not longest[i] then
+			local big = 0
+			for _, m in ipairs(M.moves) do if plays(i, m) then big = max(big, dist(m)) end end
+			longest[i] = big
+		end
+		return longest[i]
+	end
+
+	-- one swing goes past the value or falls short of it. They get smaller evenly and come to rest
+	-- at u = 1. late above 0 = the first ones take longer than the last ones
+	local function wave(u, count, late)
+		return sin(math.pi * count * (u - late * u * (1 - u))) * (1 - u) ^ CALM
+	end
+
+	-- everything about the move to key j that does not depend on the current frame: when it turns and
+	-- arrives, how it runs in between, and what follows
+	local function plan(j)
+		local w = shape(j)
+		local a, b, c = keys[j - 1], arrival(j), keys[j]
+		if w.dist == 0 then return false end
+		local p = { a = a, b = b, w = w, deep = 0, d = min(pulling(j), 0.6 * (b - a)), after = {} }
+		-- pulling back
+		local landing = false
+		for i, e in ipairs(effects) do
+			if e.amount > 0 and plays(i, j) then
+				if e.mode == "Anticipation" then
+					local strength = settings(i, j)
+					p.deep = p.deep + PULL * size(i, j) * e.amount * strength
+				else
+					landing = true
+				end
+			end
+		end
+		local span, way = b - a - p.d, w.len + p.deep
+		local even = way / span                      -- its average speed
+		local hard = finish and HARD or 0.9 * HARD
+		local need, hit = 0, 0                       -- the speed it should arrive with
+		for i, e in ipairs(effects) do
+			if landing and e.mode ~= "Anticipation" and e.amount > 0 and plays(i, j) then
+				local strength, count = settings(i, j)
+				local r = finish and min(rest(i, j), c - b) or rest(i, j)
+				count = max(1, floor(count + 0.5))
+				local q = { t = b, settle = r }
+				if e.mode == "Bounce" then
+					-- every hop is shorter than the one before by the same factor and the last one is still
+					-- high enough to be seen. They hit on whole frames, so some may not fit
+					local high = HOP * size(i, j) * e.amount * strength
+					local whole = r >= 4 or finish and c - a >= 4
+					if whole then r = finish and c - b or floor(r + 0.5); q.settle = r end
+					repeat
+						local keep = count > 1 and max(0.55, 0.1 ^ (0.5 / (count - 1))) or 1
+						local sum, last, ok = 0, r, true
+						for k = 0, count - 1 do sum = sum + keep ^ k end
+						-- from the last one back; the first one takes what is left
+						for k = count, 1, -1 do
+							local long = r / sum * keep ^ (k - 1)
+							if whole then long = floor(long + 0.5) end
+							if k == 1 then long = last end
+							q[k] = { from = last - long, to = last, high = high * keep ^ (2 * k - 2) }
+							ok = ok and long >= 2 and (k == count or long >= q[k + 1].to - q[k + 1].from)
+							last = last - long
+						end
+						-- too little time to jump that high: one less, so that the first one gets more
+						if count > 2 and high > 1.4 * KICK * hard * even * q[1].to / 4 then ok = false end
+						if not ok and count > 1 then q[count] = nil end
+						count = count - 1
+					until ok or count == 0
+					-- in a very short time it can not jump that high
+					local most = KICK * hard * even * q[1].to / 4
+					if high > most and not opts.same then
+						for _, hop in ipairs(q) do hop.high = hop.high * most / high end
+						high = most
+					end
+					-- like a ball: the higher it jumps, the less speed it has lost
+					hit = max(hit, 4 * high / q[1].to / min(1, sqrt(high / w.dist)))
+				else
+					count = min(count, max(1, floor(r / 3 + 0.1)))
+					q.count, q.late = count, 0
+					local high = SWING * size(i, j) * e.amount * strength
+					local speed
+					function q.fit(swift)
+						q.late = 0
+					for _ = 1, 2 do
+						local most = 0
+						for k = 1, 48 do most = max(most, wave(k / 48 * min(1, 1.7 / count), count, q.late)) end
+						q.high = high / most
+						speed = q.high * math.pi * count * (1 - q.late) / r
+						if q.late > 0 or speed <= swift * 1.0001 then break end
+						-- too fast for the move: give the first swing more time
+						q.late = min(0.65, 1 - swift / speed)
+					end
+						return speed
+					end
+					need = need + q.fit(SWIFT * even)
+				end
+				p.after[#p.after + 1] = q
+			end
+		end
+		if landing and not finish then
+			-- a curve that goes on after the key
+			local x0, y0 = get(c)
+			local x1, y1 = get(c + 0.01)
+			need = need + max(0, ((x1 - x0) * w.ux + (y1 - y0) * w.uy) * 100)
+		end
+		-- bend the move so that it arrives with that speed
+		local k = 0
+		if hit > 0 then
+			k = max(min(max(hit, SOFT * even), hard * even), need)
+		elseif landing then
+			k = min(need, SWIFTEST * even)
+		end
+		local stop, share = 1, 1
+		if landing then
+			local last, speed
+			stop, last, speed = w.arrive(k / even, finish)
+			k, share = speed - last, w.ease(stop)
+			-- slower than the swings start: they start more softly then
+			for _, q in ipairs(p.after) do
+				if q.fit and need > 0 then q.fit(SOFTER * speed * even) end
+			end
+		end
+		local snap = p.d > 0 and not landing and SNAP or 1
+		-- at the start: from rest after pulling back, or with the speed the curve comes in with
+		local have, want = w.first * stop / share, nil
+		p.start = 0
+		if p.d > 0 then want = 0 end
+		if not fresh(j - 1) then
+			p.start = w.first * w.len / (c - a)
+			want = want or w.first * span / (c - a)
+		end
+		-- the start of the easing is slowed down (or up) to that speed. That bends the time and not the way, so
+		-- it never runs backwards, however steep the easing starts. A soft start only needs it very briefly
+		local bend = want and have > 1e-6 and 1 - want / snap / have or 0
+		local brief = max(2, min(40, 2 / max(1e-6, have)))
+		function p.at(T)
+			if T >= b then return w.at(w.len) end
+			if T < a + p.d then
+				-- quickly back, then it holds for a moment
+				local u = 1 - (1 - (T - a) / p.d) ^ 1.3
+				return w.at(p.start * p.d / 1.3 * u * (1 - u) ^ 2 - p.deep * u * u * (3 - 2 * u))
+			end
+			local v = 1 - (1 - (T - a - p.d) / span) ^ snap
+			local u = max(0, (v - 1 + LEAD) / LEAD)
+			return w.at(way * (w.ease((v - bend * v * (1 - v) ^ brief) * stop) / share - k * LEAD * u * u * (1 - u)) - p.deep)
+		end
+
+		-- without finish the rest fades out while the next move runs
+		local m = not finish and nextMove(j)
+		if m then
+			local l = m + 1
+			while l < n and not endsAt(l) do l = l + 1 end
+			p.fadeFrom, p.fadeTo = keys[m], keys[l]
+		end
+		return p
+	end
+	local plans = {}
+	local function planned(j)
+		if plans[j] == nil then plans[j] = number[j] and M.busy(j) and plan(j) or false end
+		return plans[j]
+	end
+
+	-- the part of the move to key j that is pulling back or settling, for the picture
+	function M.extraTime(j)
+		local p = planned(j)
+		if not p then return end
+		local to = p.b
+		for _, q in ipairs(p.after) do to = max(to, p.b + q.settle) end
+		return p.a, p.a + p.d, p.b, to
+	end
+
+	-- the effects that pull back in the move to key j and those that settle after it
+	function M.who(j)
+		local back, after = {}, {}
+		for i, e in ipairs(effects) do
+			if e.amount > 0 and plays(i, j) then
+				local l = e.mode == "Anticipation" and back or after
+				l[#l + 1] = i
+			end
+		end
+		return back, after
+	end
+
+	-- does it make a difference to have the same size on every move?
+	function M.uneven()
+		for i in ipairs(effects) do
+			local lo, hi = 1e300, 0
+			for _, j in ipairs(M.moves) do
+				if plays(i, j) then lo, hi = min(lo, dist(j)), max(hi, dist(j)) end
+			end
+			if hi > 0 and hi - lo > 0.01 * hi then return true end
+		end
+		return false
+	end
+
+	-- what has to be added to x and y at frame T
+	function M.extra(T)
+		local ox, oy = 0, 0
+		for j = 2, n do
+			if T <= keys[j - 1] then break end
+			local p = not (finish and T >= keys[j]) and planned(j)
+			if p then
+				if T < keys[j] then
+					local x, y = get(T)
+					local u, v = p.at(T)
+					ox, oy = ox + u - x, oy + v - y
+				end
+				local fade = 1
+				if p.fadeFrom and T > p.fadeFrom then
+					local u = min(1, (T - p.fadeFrom) / (p.fadeTo - p.fadeFrom))
+					fade = 1 - u * u * (3 - 2 * u)
+				end
+				local s = T - p.b
+				if s > 0 and fade > 0 then
+					local sum = 0
+					for _, q in ipairs(p.after) do
+						local h = 0
+						if s < q.settle and q.count then
+							h = q.high * wave(s / q.settle, q.count, q.late)
+						elseif s < q.settle then
+							for _, hop in ipairs(q) do
+								if s < hop.to then
+									local u = (s - hop.from) / (hop.to - hop.from)
+									h = -4 * hop.high * u * (1 - u)
+									break
+								end
+							end
+						end
+						sum = sum + h * fade
+					end
+					local u, v = p.w.off(sum)
+					ox, oy = ox + u, oy + v
+				end
+			end
+		end
+		return ox, oy
+	end
+
+	-- "start:end:1 or 0" for each move; 1 = the motion stops or turns around at the end
+	function M.list()
+		local r = {}
+		for k, j in ipairs(M.moves) do r[k] = string.format("%g:%g:%d", keys[j - 1], keys[j], endsAt(j) and 1 or 0) end
+		return table.concat(r, ",")
+	end
+
+	return M
+end
+
+-- for curves without readable keys (another modifier, an expression): the frames where the
+-- curve starts to move, stops or turns around, between frame a and frame b
+local function guessKeys(get, a, b)
+	a, b = floor(a), floor(b)
+	local keys = { guessed = true }
+	local x0, y0 = get(a)
+	local vx, vy, top = {}, {}, 0
+	for i = a + 1, b do
+		local x, y = get(i)
+		vx[i], vy[i] = x - x0, y - y0
+		top = max(top, abs(vx[i]) + abs(vy[i]))
+		x0, y0 = x, y
+	end
+	if top == 0 then return keys end
+	local function moving(i) return vx[i] and abs(vx[i]) + abs(vy[i]) > top * 1e-4 end
+	for i = a, b do
+		local p, q = moving(i), moving(i + 1)
+		if (p and not q) or (q and not p) or (p and q and vx[i] * vx[i + 1] + vy[i] * vy[i + 1] <= 0) then
+			keys[#keys + 1] = i
+		end
+	end
+	if moving(b) then keys.open = true end
+	return keys
+end
+
+-- values that were read ahead of time: "first frame,step|key times|x values|y values"
+local function parseSamples(s)
+	local a, step, k, xs, ys = tostring(s or ""):match("^([^,|]+),([^,|]+)|([^|]*)|([^|]*)|([^|]*)$")
+	a, step = tonumber(a), tonumber(step)
+	if not a or not step or step <= 0 then return end
+	local function list(t)
+		local r = {}
+		for v in t:gmatch("[^,]+") do r[#r + 1] = tonumber(v) or 0 end
+		return r
+	end
+	local x, y, keys = list(xs), list(ys), list(k)
+	local n = #x
+	if n < 2 then return end
+	local function get(t)
+		local p = max(0, min(n - 1, (t - a) / step))
+		local i = min(floor(p), n - 2)
+		p = p - i
+		local u, v = x[i + 1], y[i + 1] or 0
+		return u + (x[i + 2] - u) * p, v + ((y[i + 2] or 0) - v) * p
+	end
+	if #keys < 2 then keys = guessKeys(get, a, a + step * (n - 1)) end
+	return get, keys
+end
+
+-- The places along a curved path and how long it is up to there, from its points. Also used by the
+-- script further down, so there is no percent sign in it
+local WAY = [==[
+local function wayPlaces(p, closed, cx, cy, size)
+	local X, Y = {}, {}
+	for i = 1, closed and #p or #p - 1 do
+		local q, r = p[i], p[i + 1] or p[1]
+		for k = i == 1 and 0 or 1, 64 do
+			local u = k / 64
+			local v = 1 - u
+			local a, b, c, d = v * v * v, 3 * v * v * u, 3 * v * u * u, u * u * u
+			X[#X + 1] = cx + size * (a * q.X + b * (q.X + (q.RX or 0)) + c * (r.X + (r.LX or 0)) + d * r.X)
+			Y[#Y + 1] = cy + size * (a * q.Y + b * (q.Y + (q.RY or 0)) + c * (r.Y + (r.LY or 0)) + d * r.Y)
+		end
+	end
+	return X, Y
+end
+local function wayLength(X, Y, aspect)
+	local L = { 0 }
+	for k = 2, #X do L[k] = L[k - 1] + math.sqrt((X[k] - X[k - 1]) ^ 2 + ((Y[k] - Y[k - 1]) * aspect) ^ 2) end
+	return L
+end
+]==]
+local wayPlaces, wayLength = loadstring(WAY .. "return wayPlaces, wayLength")()
+
+-- a curved path as the script wrote it down, in one of two forms:
+--   bez|center x,center y,size,aspect,1 when closed|x,y,lx,ly,rx,ry;...   its points
+--   poly|how far along|x values|y values                                 places on it
+-- Returns a function from how far along to x, y. Past its ends the path goes straight on in the
+-- direction it has there; a closed one goes round
+local function parsePath(s)
+	s = tostring(s or "")
+	local d, x, y = {}, {}, {}
+	local head, points = s:match("^bez|([^|]*)|([^|]*)$")
+	if head then
+		local h, p = {}, {}
+		for v in head:gmatch("[^,]+") do h[#h + 1] = tonumber(v) end
+		for one in points:gmatch("[^;]+") do
+			local r = {}
+			for v in one:gmatch("[^,]+") do r[#r + 1] = tonumber(v) end
+			if #r ~= 6 then return end
+			p[#p + 1] = { X = r[1], Y = r[2], LX = r[3], LY = r[4], RX = r[5], RY = r[6] }
+		end
+		if #h ~= 5 or #p < 2 then return end
+		x, y = wayPlaces(p, h[5] == 1, h[1], h[2], h[3])
+		d = wayLength(x, y, h[4])
+		local len = d[#d]
+		if len <= 0 then return end
+		for k = 1, #d do d[k] = d[k] / len end
+	else
+		local ds, xs, ys = s:match("^poly|([^|]*)|([^|]*)|([^|]*)$")
+		if not ds then return end
+		for v in ds:gmatch("[^,]+") do d[#d + 1] = tonumber(v) end
+		for v in xs:gmatch("[^,]+") do x[#x + 1] = tonumber(v) end
+		for v in ys:gmatch("[^,]+") do y[#y + 1] = tonumber(v) end
+	end
+	local n = #d
+	if n < 2 or #x ~= n or #y ~= n or d[n] <= d[1] then return end
+	local closed = n > 3 and abs(d[1]) < 1e-6 and abs(d[n] - 1) < 1e-6 and abs(x[1] - x[n]) + abs(y[1] - y[n]) < 1e-5
+	-- the direction at an end, from a stretch that is long enough for the rounding not to matter
+	local function slope(i, step)
+		local k = i + step
+		while d[k + step] and abs(d[k] - d[i]) < 1e-3 * (d[n] - d[1]) do k = k + step end
+		return (x[k] - x[i]) / (d[k] - d[i]), (y[k] - y[i]) / (d[k] - d[i])
+	end
+	local sx, sy = slope(1, 1)
+	local ex, ey = slope(n, -1)
+	return function(p)
+		if closed and (p < 0 or p > 1) then p = p % 1 end
+		if p < d[1] then return x[1] + sx * (p - d[1]), y[1] + sy * (p - d[1]) end
+		if p > d[n] then return x[n] + ex * (p - d[n]), y[n] + ey * (p - d[n]) end
+		local a, b = 1, n
+		while b - a > 1 do
+			local m = floor((a + b) / 2)
+			if d[m] <= p then a = m else b = m end
+		end
+		local u = d[b] > d[a] and (p - d[a]) / (d[b] - d[a]) or 0
+		return x[a] + (x[b] - x[a]) * u, y[a] + (y[b] - y[a]) * u
+	end
+end
+
+-- a spline as the script wrote it down: "frame,value,right handle x,y,left handle x,y,kind;...", the
+-- handles as distances from the key, kind = 1 for a straight way to the next key, 2 when the value
+-- stays until the next key, 4 when it is there at once. Returns its value at any frame, and its keys
+local function parseCurve(s)
+	local p, keys = {}, {}
+	for one in tostring(s or ""):gmatch("[^;]+") do
+		local r = {}
+		for v in one:gmatch("[^,]+") do r[#r + 1] = tonumber(v) end
+		if #r ~= 7 then return end
+		p[#p + 1], keys[#keys + 1] = r, r[1]
+	end
+	local n = #p
+	if n == 0 then return end
+	return function(t)
+		if t <= keys[1] then return p[1][2] end
+		if t >= keys[n] then return p[n][2] end
+		local i, j = 1, n
+		while j - i > 1 do
+			local m = floor((i + j) / 2)
+			if keys[m] <= t then i = m else j = m end
+		end
+		local a, b = p[i], p[j]
+		if t == a[1] or a[7] == 2 then return a[2] end
+		if a[7] == 4 then return b[2] end
+		local long = b[1] - a[1]
+		local want = (t - a[1]) / long
+		if a[7] == 1 then return a[2] + (b[2] - a[2]) * want end
+		-- a handle can not reach past the next key: time would run backwards
+		local x1, x2 = max(0, min(1, a[3] / long)), max(0, min(1, 1 + b[5] / long))
+		local lo, hi = 0, 1
+		for _ = 1, 40 do
+			local u = (lo + hi) / 2
+			local v = 1 - u
+			if 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u < want then lo = u else hi = u end
+		end
+		local u = (lo + hi) / 2
+		local v = 1 - u
+		return v * v * v * a[2] + 3 * v * v * u * (a[2] + a[4]) + 3 * v * u * u * (b[2] + b[6]) + u * u * u * b[2]
+	end, keys
+end
+
+-- the keys of two lists as one
+local function merge(a, b)
+	local set, r = {}, {}
+	for _, l in ipairs({ a or {}, b or {} }) do
+		for _, t in ipairs(l) do if not set[t] then set[t] = true; r[#r + 1] = t end end
+	end
+	table.sort(r)
+	return r
+end
+
+-- the curve and its keys from the pieces: samples = the text in "Samples", first and second = a
+-- function and the keys of the splines it names. See "Reading ahead"
+local function assemble(samples, path, first, keys1, second, keys2)
+	if samples:find("^spline") then
+		if first then return function(t) return first(t), 0 end, keys1 end
+	elseif samples:find("^xy|") then
+		local x, y = samples:match("^xy|([^|]*)|([^|]*)$")
+		x, y = tonumber(x), tonumber(y)
+		if (first or x) and (second or y) and (first or second) then
+			return function(t) return first and first(t) or x, second and second(t) or y end, merge(keys1, keys2)
+		end
+	elseif path and first then
+		local get = function(t) return path(first(t)) end
+		WAYS[get] = { along = function(t) return first(t), 0 end, path = path }
+		return get, keys1
+	end
+end
+
+--------------------------------------------------------------------------------------------
+-- PICTURE. Draws the curves as a small bitmap for a label, so nothing in it can be edited.
+--------------------------------------------------------------------------------------------
+local W, H = 280, 120
+local COLORS = { { 27, 27, 30 }, { 58, 58, 64 }, { 39, 39, 44 } }   -- background, lines, settling
+local BAND = 2
+local GREY, ORANGE, BLUE = 3, 11, 19                -- each has 8 steps from the background up
+local DIMX, DIMY = 27, 35                           -- the keyframes of X and Y when both are shown
+for _, c in ipairs({ { 135, 135, 142 }, { 255, 150, 50 }, { 80, 170, 255 }, { 150, 104, 62 }, { 66, 108, 150 } }) do
+	for i = 1, 8 do
+		local r = {}
+		for k = 1, 3 do r[k] = floor(COLORS[1][k] + (c[k] - COLORS[1][k]) * i / 8 + 0.5) end
+		COLORS[#COLORS + 1] = r
+	end
+end
+local DIGITS = {
+	[0] = { 7, 5, 5, 5, 7 }, { 2, 6, 2, 2, 7 }, { 7, 1, 7, 4, 7 }, { 7, 1, 7, 1, 7 }, { 5, 5, 7, 1, 1 },
+	{ 7, 4, 7, 1, 7 }, { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 },
+}
+
+local LETTERS = { X = { 5, 5, 2, 5, 5 }, Y = { 5, 5, 2, 2, 2 }, S = { 7, 4, 7, 1, 7 }, E = { 7, 4, 6, 4, 7 }, T = { 7, 2, 2, 2, 2 },
+	L = { 4, 4, 4, 4, 7 }, P = { 7, 5, 7, 4, 4 }, U = { 5, 5, 5, 5, 7 }, B = { 6, 5, 6, 5, 6 }, A = { 2, 5, 7, 5, 5 }, C = { 7, 4, 4, 4, 7 }, K = { 5, 5, 6, 5, 5 }, R = { 6, 5, 6, 5, 5 }, M = { 5, 7, 7, 5, 5 }, F = { 7, 4, 6, 4, 4 }, ["+"] = { 0, 2, 7, 2, 0 },
+	H = { 5, 5, 7, 5, 5 }, N = { 6, 5, 5, 5, 5 }, D = { 6, 5, 5, 5, 6 } }
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function base64(s)
+	local out, n = {}, 0
+	for i = 1, #s, 3 do
+		local a, b, c = s:byte(i, i + 2)
+		local v = a * 65536 + (b or 0) * 256 + (c or 0)
+		local i1, i2, i3, i4 = floor(v / 262144), floor(v / 4096) % 64, floor(v / 64) % 64, v % 64
+		n = n + 1
+		out[n] = B64:sub(i1 + 1, i1 + 1) .. B64:sub(i2 + 1, i2 + 1)
+			.. (b and B64:sub(i3 + 1, i3 + 1) or "=") .. (c and B64:sub(i4 + 1, i4 + 1) or "=")
+	end
+	return table.concat(out)
+end
+
+local function le(v, bytes)
+	local r = {}
+	for i = 1, bytes do r[i] = string.char(v % 256); v = floor(v / 256) end
+	return table.concat(r)
+end
+
+-- What the picture of a position shows. Its x and y mean little on a curved path, there it is how far along
+-- the path it is, with 1 as the end of it. Otherwise x and y as distances from where they start, so that
+-- both have the same scale, and only one of them when the other one stands still.
+-- Returns the curve and the motion to draw, if there are two lines, the end of the path, and the name of
+-- the only one that moves
+local function pictureOf(get, motion, a, b)
+	local way = WAYS[get]
+	if way and motion.far then
+		return way.along, setmetatable({ extra = motion.far }, { __index = motion }), false, 1
+	end
+	local lox, hix, loy, hiy = 1e300, -1e300, 1e300, -1e300
+	for i = 0, 200 do
+		local t = a + (b - a) * i / 200
+		local x, y = get(t)
+		local ox, oy = motion.extra(t)
+		lox, hix = min(lox, x, x + ox), max(hix, x, x + ox)
+		loy, hiy = min(loy, y, y + oy), max(hiy, y, y + oy)
+	end
+	local dx, dy = hix - lox, hiy - loy
+	if dy <= dx * 0.01 then return get, motion, false, nil, "X" end
+	if dx <= dy * 0.01 then
+		local function swap(f) return function(t) local x, y = f(t) return y, x end end
+		return swap(get), setmetatable({ extra = swap(motion.extra) }, { __index = motion }), false, nil, "Y"
+	end
+	local x0, y0 = get(a)
+	return function(t) local x, y = get(t) return x - x0, y - y0 end, motion, true
+end
+
+-- get and motion as above, from frame a to frame b. goal = where the path ends, if it is one, only =
+-- the name of the line when it is one of X and Y
+local function drawBitmap(get, keys, motion, a, b, twoLines, goal, only)
+	local px = {}
+	for i = 0, W * H - 1 do px[i] = 0 end
+	local many = #motion.moves > 1
+	local played = {}
+	for _, j in ipairs(motion.moves) do
+		for _, l in ipairs({ motion.who(j) }) do for _, i in ipairs(l) do played[i] = true end end
+	end
+	local several = next(played) and next(played, next(played))
+	local head = many or several
+	local x0, x1, y0, y1 = 8, W - ((twoLines or only) and 17 or 9), several and many and (goal and 38 or 32) or head and 20 or goal and 9 or 7, H - 20
+	local bandTop = head and 15 or 2
+	local kx, ky, rx, ry = {}, {}, {}, {}
+	local lo, hi = 1e300, -1e300
+	for c = x0, x1 do
+		local t = a + (b - a) * (c - x0) / (x1 - x0)
+		local x, y = get(t)
+		local ox, oy = motion.extra(t)
+		kx[c], ky[c], rx[c], ry[c] = x, y, x + ox, y + oy
+		lo, hi = min(lo, x, x + ox), max(hi, x, x + ox)
+		if twoLines then lo, hi = min(lo, y, y + oy), max(hi, y, y + oy) end
+	end
+	if goal then lo, hi = min(lo, goal), max(hi, goal) end
+	if hi - lo < 1e-12 then lo, hi = lo - 1, hi + 1 end
+	local function row(v) return y1 - (v - lo) / (hi - lo) * (y1 - y0) end
+
+	-- a lighter band where the effect pulls back or settles, and a line at the value it settles at
+	local function column(t) return floor(x0 + (t - a) / (b - a) * (x1 - x0) + 0.5) end
+	for _, j in ipairs(motion.moves) do
+		local p, q, r, s = motion.extraTime(j)
+		if p then
+			for _, z in ipairs({ { p, q }, { r, s } }) do
+				if z[2] > z[1] then
+					for c = max(x0, column(z[1])), min(x1, column(z[2])) do
+						for l = bandTop, H - 16 do px[l * W + c] = BAND end
+					end
+				end
+			end
+			if s > r and not twoLines then
+				local l = floor(row(get(keys[motion.inverted and j - 1 or j])) + 0.5)
+				for c = max(x0, column(r)), min(x1, column(s)) do px[l * W + c] = 1 end
+			end
+		end
+	end
+	-- keys: a line with its frame below. With more than one move the number of each move stands above,
+	-- the same number as on the checkboxes, brighter when an effect works on it
+	for _, t in ipairs(keys) do
+		if t >= a and t <= b then
+			local c = column(t)
+			for r = bandTop, H - 16 do px[r * W + c] = 1 end
+		end
+	end
+	local function letter(d, tx, ty, col)
+		for r = 0, 9 do
+			local bits = d[floor(r / 2) + 1]
+			for i = 0, 5 do
+				if floor(bits / 2 ^ (2 - floor(i / 2))) % 2 == 1 then px[(ty + r) * W + tx + i] = col end
+			end
+		end
+	end
+	local function number(s, middle, ty, col)
+		local w = #s * 8 - 2
+		local tx = max(0, min(W - w, floor(middle - w / 2 + 0.5)))
+		return tx, tx + w, function()
+			for q = 1, #s do
+				local d = DIGITS[tonumber(s:sub(q, q))] or LETTERS[s:sub(q, q)]
+				if d then letter(d, tx + (q - 1) * 8, ty, col) end
+			end
+		end
+	end
+	-- the first and the last frame always, the others where there is room
+	if not keys.example then
+		local taken = {}
+		local function frame(t)
+			if t < a or t > b then return end
+			local from, to, draw = number(string.format("%d", floor(t + 0.5)), column(t), H - 12, GREY + 7)
+			for _, z in ipairs(taken) do if from < z[2] + 7 and to > z[1] - 7 then return end end
+			taken[#taken + 1] = { from, to }
+			draw()
+		end
+		frame(keys[1]) frame(keys[#keys])
+		for k = 2, #keys - 1 do frame(keys[k]) end
+	end
+	-- What the bands are, on the side where the curve is not: in words when there is one move and one
+	-- effect, otherwise the numbers of the effects, E1 for Effect 1
+	for _, j in ipairs(motion.moves) do
+		local p, q, r, s = motion.extraTime(j)
+		-- the keys the two bands are at
+		local first, second = keys[j - 1], keys[j]
+		if motion.inverted then first, second = second, first end
+		local function word(text, from, to, t)
+			local w = #text * 8 - 2
+			if not p or #text == 0 or column(to) - column(from) < w + 2 then return end
+			local _, _, draw = number(text, (column(from) + column(to)) / 2, many and 17 or several and 2 or row(get(t)) < H / 2 and H - (goal and 35 or 30) or 7, GREY + 7)
+			draw()
+		end
+		if several then
+			local back, after = motion.who(j)
+			if #back > 0 then word("E" .. table.concat(back, "+"), p, q, first) end
+			if #after > 0 then word("E" .. table.concat(after, "+"), r, s, second) end
+		elseif not many then
+			if p and q > p then word(column(q) - column(p) < 73 and "BACK" or "PULL BACK", p, q, first) end
+			-- on a path "START" would only stand next to PATH START and PATH END
+			if p and s > r and not (goal and motion.inverted) then word(motion.inverted and "START" or "SETTLE", r, s, second) end
+		end
+	end
+	local lastText = -100
+	for k, j in ipairs(motion.moves) do
+		if many then
+			local from, to, draw = number(tostring(k), (column(keys[j - 1]) + column(keys[j])) / 2, 2, motion.busy(j) and ORANGE + 7 or GREY + 7)
+			if from > lastText + 4 then
+				draw()
+				lastText = to
+			end
+		end
+	end
+
+	local function line(v, color, half)
+		for c = x0, x1 do
+			local p, q = row(v[c]), row(v[min(c + 1, x1)])
+			if p > q then p, q = q, p end
+			for r = max(0, floor(p - half - 1)), min(H - 1, math.ceil(q + half + 1)) do
+				local cover = min(1, half + 0.5 - max(p - r, r - q, 0))
+				local s = floor(cover * 8 + 0.5)
+				if s >= 1 then
+					local i = r * W + c
+					local old = px[i]
+					if s >= 5 or old < 3 or (old >= color and old < color + s - 1) then px[i] = color + s - 1 end
+				end
+			end
+		end
+	end
+	-- dashed lines where the path starts and ends
+	local ends = {}
+	for k, v in ipairs(goal and { 0, goal } or {}) do
+		local r = floor(row(v) + 0.5)
+		ends[k] = r
+		for c = x0, x1 do if (c - x0) % 7 < 4 then px[r * W + c] = GREY + 3 end end
+	end
+	line(kx, twoLines and DIMX or GREY, 0.6)
+	if twoLines then line(ky, DIMY, 0.6) line(ry, BLUE, 1) end
+	line(rx, ORANGE, 1)
+	-- their names on them, as far to the left as the curves leave room
+	for k, r0 in ipairs(ends) do
+		local text, top = k == 1 and "PATH START" or "PATH END", max(0, min(H - 25, r0 - 5))
+		local w = #text * 8 - 2
+		local start = column(keys[1]) + 5
+		for tx = start, x1 - w - 4, 2 do
+			local free = true
+			for r = max(0, top - 2), top + 11 do
+				for c = max(0, tx - 6), min(W - 1, tx + w + 5) do
+					local v = px[r * W + c]
+					if v > BAND and not (r == r0 and v == GREY + 3) then free = false break end
+				end
+				if not free then break end
+			end
+			if free then
+				for r = top, top + 9 do
+					for c = tx == start and r == r0 and x0 or tx - 3, tx + w + 2 do
+						if px[r * W + c] == GREY + 3 or px[r * W + c] == 1 and c >= tx - 3 then px[r * W + c] = 0 end
+					end
+				end
+				for q = 1, #text do
+					local d = LETTERS[text:sub(q, q)]
+					if d then letter(d, tx + (q - 1) * 8, top, GREY + 7) end
+				end
+				break
+			end
+		end
+	end
+	-- with one move there is room to say what the lines are: where no line is, not across the line of a
+	-- key and as little as possible of the lighter bands
+	if (not many or goal) and not twoLines and not keys.example then
+		local best, bx, by = 40, nil, nil
+		for ty = bandTop + 3, H - 48, 2 do
+			for tx = x0 + 2, x1 - 84, 2 do
+				local cost = min(ty, H - 46 - ty) / 4 + min(tx, W - 82 - tx) / 8
+				local shade = px[ty * W + tx]
+				for r = ty - 2, ty + 27 do
+					for c = tx - 1, tx + 84 do
+						local v = px[r * W + c]
+						if v > BAND then cost = 1e300 break elseif v == 1 then cost = cost + 0.6 elseif v ~= shade then cost = cost + 0.02 end
+					end
+					if cost >= best then break end
+				end
+				if cost < best then best, bx, by = cost, tx, ty end
+			end
+		end
+		if bx then
+			for r = by, by + 23 do
+				for c = bx, bx + 82 do if px[r * W + c] == 1 then px[r * W + c] = 0 end end
+			end
+			for k, l in ipairs({ { "KEYFRAMES", GREY }, { "RESULT", ORANGE } }) do
+				local ty = by + (k - 1) * 14
+				for c = bx, bx + 7 do
+					for r = ty + 4, ty + 5 do px[r * W + c] = l[2] + 7 end
+				end
+				for q = 1, #l[1] do letter(LETTERS[l[1]:sub(q, q)], bx + 12 + (q - 1) * 8, ty, GREY + 7) end
+			end
+		end
+	end
+	if only then letter(LETTERS[only], W - 9, max(0, min(H - 24, floor(row(rx[x1]) - 5))), ORANGE + 7) end
+	if twoLines then
+		-- which line is which, next to where they end; not on top of each other
+		local p, q = floor(row(rx[x1]) - 5), floor(row(ry[x1]) - 5)
+		if abs(p - q) < 12 then
+			local mid = (p + q) / 2
+			if p <= q then p, q = floor(mid - 6), floor(mid + 6) else p, q = floor(mid + 6), floor(mid - 6) end
+		end
+		local low, high = min(p, q), max(p, q)
+		local shift = low < 0 and -low or high > H - 24 and H - 24 - high or 0
+		letter(LETTERS.X, W - 9, p + shift, ORANGE + 7)
+		letter(LETTERS.Y, W - 9, q + shift, BLUE + 7)
+	end
+
+	local pal = {}
+	for i, c in ipairs(COLORS) do pal[i] = string.char(c[3], c[2], c[1], 0) end
+	local offset = 54 + #COLORS * 4
+	local parts = { "BM", le(offset + W * H, 4), le(0, 4), le(offset, 4), le(40, 4), le(W, 4), le(H, 4),
+		le(1, 2), le(8, 2), le(0, 4), le(W * H, 4), le(2835, 4), le(2835, 4), le(#COLORS, 4), le(0, 4), table.concat(pal) }
+	for r = H - 1, 0, -1 do
+		local l = {}
+		for c = 0, W - 1 do l[c + 1] = string.char(px[r * W + c]) end
+		parts[#parts + 1] = table.concat(l)
+	end
+	return table.concat(parts)
+end
+-- END OF PLAIN LUA
+
+--------------------------------------------------------------------------------------------
+-- Giving the spline back. Fusion throws the keyframes away together with a modifier. These
+-- two scripts run right after the modifier was connected or removed.
+--------------------------------------------------------------------------------------------
+-- me = the current name, key = stays the same when the modifier is renamed, asked = when it was asked for
+local HEAD = [==[
+local me, key, asked = %q, %q, %.4f
+-- a comp that is already closed again has no functions any more
+if not comp or not comp.FindTool then return end
+-- the one that only shows the curve of a path gets everything from the modifier it belongs to, see SHOW
+local mine = comp:FindTool(me)
+local noted = mine and mine:GetInput("Samples")
+if type(noted) == "string" and noted:sub(1, 5) == "show|" then return end
+_G.OvershootBounce = _G.OvershootBounce or {}
+local store = _G.OvershootBounce
+local here = tostring(comp)
+-- While a slider is dragged there is a script for every little change, and they wait in line. When one
+-- of the same kind started after this one was asked for, that one saw the change already
+local function late(kind)
+	_G.OvershootBounceRan = _G.OvershootBounceRan or {}
+	local ran, k = _G.OvershootBounceRan, here .. me .. "." .. kind
+	if ran[k] and asked < ran[k] - 0.02 and asked > ran[k] - 60 then return true end
+	ran[k] = os.clock()
+	return false
+end
+local function drives(m)
+	local r = {}
+	for _, i in pairs(m.Result:GetConnectedInputs() or {}) do r[#r + 1] = i end
+	return r
+end
+local function names()
+	local r = {}
+	for _, t in pairs(comp:GetToolList(false) or {}) do r[t.Name] = t end
+	return r
+end
+-- the settings of a node as one text. Left out: how the panel looks, and what this modifier notes for itself
+local SKIP = { CtrlWZoom = true, NameSet = true, CtrlWShown = true, ViewInfo = true, Seen = true, Look = true, Moves = true, First = true, Second = true, Way = true }
+local function flat(v, out, depth, skip)
+	if type(v) ~= "table" then out[#out + 1] = v == 0 and "0" or tostring(v) return end
+	if depth > 14 then return end
+	local list = {}
+	for k in pairs(v) do if not SKIP[k] and not (skip and skip[k]) then list[#list + 1] = k end end
+	table.sort(list, function(a, b) return tostring(a) < tostring(b) end)
+	out[#out + 1] = "{"
+	for _, k in ipairs(list) do
+		local at = #out
+		out[at + 1] = tostring(k) .. "="
+		flat(v[k], out, depth + 1, skip)
+		-- an empty list is the same as none
+		if #out == at + 3 and out[at + 2] == "{" then out[at + 1], out[at + 2], out[at + 3] = nil, nil, nil end
+	end
+	out[#out + 1] = "}"
+end
+local function settings(t)
+	local ok, r = pcall(function() return t:SaveSettings() end)
+	if not ok or type(r) ~= "table" then return end
+	-- Fusion adds the modifiers on the node, only the node itself is meant
+	return r.Tools and r.Tools[t.Name] or r
+end
+-- The checkboxes of an Overshoot Bounce, read in one go: asking for all 64 takes a tenth of a second.
+-- Returns a function that gives the value of one, or nothing when it is animated
+local function checks(m)
+	local all = settings(m)
+	all = all and all.Inputs
+	return function(id)
+		local i = all and all[id]
+		if all and i == nil then return 0 end
+		if type(i) == "table" and type(i.Value) == "number" and not i.Expression then return i.Value end
+		if all then return nil end
+		return m:GetInput(id) or 0
+	end
+end
+-- all settings of an Overshoot Bounce in one line, and if none of them is animated
+local function describe(t)
+	local n, free, read = {}, true, checks(t)
+	local function add(id)
+		if t[id]:GetConnectedOutput() or t[id]:GetExpression() then free = false end
+		n[#n + 1] = string.format("%%.9g", t:GetInput(id) or 0)
+	end
+	for _, id in ipairs({ "Finish", "Same", "Random", "Seed" }) do add(id) end
+	for i = 1, 4 do
+		for _, id in ipairs({ "Use", "Type", "Amount", "Count", "Rest", "Settle", "Pull" }) do add(id .. i) end
+		for k = 1, 16 do
+			local v = read("Move" .. i .. "_" .. k)
+			if not v then free = false end
+			n[#n + 1] = string.format("%%.9g", v or 0)
+		end
+	end
+	add("Invert")
+	return table.concat(n, ","), free
+end
+-- everything that feeds a node, by name
+local function above(tool, r, depth)
+	r, depth = r or {}, depth or 0
+	if not tool or depth > 8 or r[tool.Name] then return r end
+	r[tool.Name] = tool
+	for _, i in pairs(tool:GetInputList() or {}) do
+		local o = i:GetConnectedOutput()
+		if o then above(o:GetTool(), r, depth + 1) end
+	end
+	return r
+end
+-- "Look" = the settings of the control the modifier sits on, whatever control that is, as Fusion
+-- reports them, for its own Value control. One line each: name, tab, value. Left out: settings that
+-- are off or 0, and what Value needs to stay the way it is to work as the input of this modifier
+local KEEP = {}
+for w in ([[ID DataType External Active Required Connected Priority Disabled DoNotifyChanged NumSlots
+	ForceNotify InitialNotify Passive InteractivePassive SendRequest GetRequirements ForceSecondaryTimeNotify
+	ExecuteOnChange PreviewControl OpMenu IgnoreVisible UserData UserData2 UserData3 SubType
+	IC_ControlID IC_ControlPage ICS_ControlPage IC_Visible]]):gmatch("%%S+") do KEEP[w] = true end
+local ALWAYS = { MinScale = true, MaxScale = true, MinAllowed = true, MaxAllowed = true, Default = true }
+-- The value a control without keyframes had before the modifier was put on it. Fusion throws it
+-- away, so this takes the adding back for a moment, reads it and adds the modifier again
+local function had(i, name)
+	local tool, id = i:GetTool().Name, i:GetAttrs().INPS_ID
+	-- not in "store": remember() is walking through that right now
+	_G.OvershootBounceHad = _G.OvershootBounceHad or {}
+	local done, mark = _G.OvershootBounceHad, here .. tool .. "." .. id
+	if done[mark] and os.clock() - done[mark] < 3 then return end
+	done[mark] = os.clock()
+	local before = names()
+	comp:Undo()
+	local v
+	-- only when that step was really the adding of this modifier, and nothing else
+	local now, same = names(), true
+	for n in pairs(before) do if n ~= name and not now[n] then same = false end end
+	for n in pairs(now) do if n == name or not before[n] then same = false end end
+	if same then
+		local t = comp:FindTool(tool)
+		if t and not t[id]:GetConnectedOutput() then v = t:GetInput(id) end
+	end
+	comp:Redo()
+	return v
+end
+local function look(m)
+	local i, top = drives(m)[1], m.Name
+	local own = i
+	for _ = 1, 8 do
+		-- on another Overshoot Bounce: take the control that one sits on
+		local t = i and i:GetTool()
+		if not t or not t.ID:find("OvershootBounce") then break end
+		i, top = drives(t)[1], t.Name
+	end
+	-- inside a macro or group: take the control as the macro shows it, with its own name and range
+	local t = i and i:GetTool()
+	for _ = 1, 8 do
+		t = t and t:GetAttrs().TOOLH_GroupParent
+		if not t then break end
+		for _, x in pairs(t:GetInputList() or {}) do
+			local o = x:GetConnectedOutput()
+			if o and o:GetTool().Name == top then i = x break end
+		end
+	end
+	local a = i and i:GetAttrs()
+	if not a or not a.INPS_Name then return end
+	local r = {}
+	for k, v in pairs(a) do
+		local name = type(k) == "string" and k:match("^INP%%u+_(.+)$")
+		if name and not KEEP[name] and not name:find("^PC_") then
+			if type(v) == "boolean" then v = v and 1 or 0 end
+			if type(v) == "table" then
+				local l = {}
+				for q, x in ipairs(v) do l[q] = tostring(x):gsub("%%c", " ") end
+				v = table.concat(l, "\31")
+			end
+			if type(v) == "number" then
+				if v ~= 0 or ALWAYS[name] then r[#r + 1] = k .. "\t" .. string.format("%%.12g", v) end
+			elseif type(v) == "string" and v ~= "" then
+				r[#r + 1] = k .. "\t" .. v:gsub("[\t\n\r]", " ")
+			end
+		end
+	end
+	table.sort(r)
+	if own:GetTool().ID:find("OvershootBounce") then r[#r + 1] = "ABOVE\t1" end
+	local text = table.concat(r, "\n")
+	local old = m:GetInput("Look") or ""
+	if old == text then return end
+	if old == "" and not m.Value:GetConnectedOutput() and own:GetTool() and not own:GetTool().ID:find("OvershootBounce") then
+		local name = m.Name
+		local ok, v = pcall(had, own, name)
+		m = comp:FindTool(name)
+		if not m then return end
+		if ok and v ~= nil then m:SetInput("Value", v) end
+	end
+	local empty = old == "" and not m.ID:find("Point") and not m.Value:GetConnectedOutput() and m:GetInput("Value") == 0
+	m:SetInput("Look", text)
+	-- just added to a control without keyframes: Fusion starts the modifier at 0, which would for
+	-- example make an image with Size 1 disappear
+	if empty then m:SetInput("Value", tonumber(a.INPN_Default) or 0) end
+end
+-- a copy of what feeds this modifier (its spline, or a path with its splines), in case it has to be
+-- made again. Only those few nodes are copied
+local function feeding(t, depth)
+	local r = { name = t.Name, by = {} }
+	for _, i in pairs((depth or 0) < 8 and t:GetInputList() or {}) do
+		local o = i:GetConnectedOutput()
+		if o then r.by[i:GetAttrs().INPS_ID] = feeding(o:GetTool(), (depth or 0) + 1) end
+	end
+	return r
+end
+local function copyOf(m)
+	local o = m.Value:GetConnectedOutput()
+	local t = o and o:GetTool()
+	if not t then return end
+	local list = {}
+	for _, x in pairs(above(t)) do list[#list + 1] = x end
+	local ok, r = pcall(function() return comp:CopySettings(list) end)
+	return ok and r and { nodes = r, id = t.ID, name = t.Name, tree = feeding(t) } or nil
+end
+-- notes (at the end of every script, so the notes stay fresh) for every Overshoot Bounce in this comp what it drives. All of them, because Fusion only
+-- tells the upper one when two are stacked
+local function remember()
+	if comp:FindTool(me) then
+		-- the key is a new one after a reload, so the note under the old one goes
+		for k, rec in pairs(store) do
+			if k ~= key and rec.name == me and rec.comp == here then store[k] = nil end
+		end
+		store[key] = store[key] or {}
+		store[key].name, store[key].comp = me, here
+	end
+	for _, rec in pairs(store) do
+		if rec.comp == here then
+			pcall(function()
+				local m = comp:FindTool(rec.name)
+				if not m or not m.ID:find("OvershootBounce") then return end
+				local list = drives(m)
+				if #list > 0 then rec.list, rec.animated, rec.copy = list, m.Value:GetConnectedOutput() ~= nil, copyOf(m) end
+				look(m)
+			end)
+		end
+	end
+end
+]==]
+
+local REMEMBER = HEAD .. [==[
+if comp:FindTool(me) then remember() end
+]==]
+
+-- When Fusion undoes the removal of a path it writes a key at the frame it is at now. That cuts a piece of
+-- the curve in two: the handles next to it get shorter by the same share as the time (u), and when the key has
+-- another value than the curve had there, they are stretched to fit. This works that out backwards, from the
+-- keys as they are now, so nothing depends on how old a note is.
+-- keys = the keys as Fusion saves them (handles as places), at = the key too much, was = its value before when
+-- it only got another one. Changes keys and returns true, or changes nothing when it can not be worked out
+local UNCUT = [==[
+local function uncut(keys, at, was)
+	local E, p, n = keys[at], nil, nil
+	for t in pairs(keys) do
+		if type(t) == "number" then
+			if t < at and (not p or t > p) then p = t end
+			if t > at and (not n or t < n) then n = t end
+		end
+	end
+	local A, B = p and keys[p], n and keys[n]
+	local function good(...)
+		for _, v in ipairs({ ... }) do if v ~= v or math.abs(v) > 1e9 then return false end end
+		return true
+	end
+	if was then
+		-- only another value: the handles on both sides were stretched with it
+		local set = {}
+		for _, k in ipairs({ { A, "RH", "LH" }, { B, "LH", "RH" } }) do
+			local N, out, own = k[1], k[1] and k[1][k[2]], k[1] and E[k[3]]
+			if N and out and own then
+				local f = (was - N[1]) / (E[1] - N[1])
+				local a, b = N[1] + (out[2] - N[1]) * f, was + (own[2] - E[1]) * f
+				if not good(a, b) then return false end
+				set[#set + 1] = { out, a }
+				set[#set + 1] = { own, b }
+			end
+		end
+		for _, x in ipairs(set) do x[1][2] = x[2] end
+		E[1] = was
+		return true
+	end
+	if not A or not B then
+		-- before the first or after the last key: nothing else changed
+		if A then A.RH = nil end
+		if B then B.LH = nil end
+		keys[at] = nil
+		return true
+	end
+	local y1, y2, v = A[1], B[1], E[1]
+	local whole = A.RH and B.LH and E.LH and E.RH
+	-- Fusion can call a key linear although it has handles that bend the curve, and then it goes by those
+	if A.Flags and A.Flags.Linear and not whole then
+		A.RH = { p + (n - p) / 3, y1 + (y2 - y1) / 3 }
+		B.LH = { n - (n - p) / 3, y2 - (y2 - y1) / 3 }
+		keys[at] = nil
+		return true
+	end
+	if A.Flags and A.Flags.StepOut or E.Flags and E.Flags.StepIn or B.Flags and B.Flags.StepIn then
+		keys[at] = nil
+		return true
+	end
+	if not whole then return false end
+	local lx, rx, ly, ry = at - E.LH[1], E.RH[1] - at, v - E.LH[2], E.RH[2] - v
+	local u = lx / (lx + rx)
+	if not good(u) or u <= 0 or u >= 1 then return false end
+	local value, f, g = v, 1, 1
+	if math.abs(ly * (1 - u) - ry * u) > 1e-5 * (math.abs(ly) + math.abs(ry)) then
+		-- it has another value than the curve had there
+		local m = (1 - u) / u * ly / ry * (y2 - v) / (v - y1)
+		value = (y2 + m * y1) / (1 + m)
+		f, g = (value - y1) / (v - y1), (y2 - value) / (y2 - v)
+	end
+	local ax, ay = p + (A.RH[1] - p) / u, y1 + (A.RH[2] - y1) * f / u
+	local bx, by = n + (B.LH[1] - n) / (1 - u), y2 + (B.LH[2] - y2) * g / (1 - u)
+	if not good(value, ax, ay, bx, by) then return false end
+	-- does the curve go through that place again?
+	local function place(a, b, c, d) return (1 - u) ^ 3 * a + 3 * (1 - u) ^ 2 * u * b + 3 * (1 - u) * u * u * c + u ^ 3 * d end
+	local size = math.abs(y2 - y1) + math.abs(ay - y1) + math.abs(by - y2)
+	if math.abs(place(p, ax, bx, n) - at) > 1e-3 * (n - p) or math.abs(place(y1, ay, by, y2) - value) > 1e-3 * size then return false end
+	A.RH, B.LH = { ax, ay }, { bx, by }
+	keys[at] = nil
+	return true
+end
+]==]
+
+local RESTORE = HEAD .. UNCUT .. [==[
+pcall(function()
+	-- When another script takes the modifier off, its undo step can still be open right now. An Undo or
+	-- Redo in the middle of that would mix up both. So this waits until no node comes or goes any more
+	local function count()
+		local n = 0
+		for _ in pairs(comp:GetToolList(false) or {}) do n = n + 1 end
+		return n
+	end
+	if bmd and bmd.wait then
+		local was = count()
+		for _ = 1, 8 do
+			bmd.wait(0.1)
+			local now = count()
+			if now == was then break end
+			was = now
+		end
+	end
+	local rec = store[key]
+	if not rec then
+		-- reloaded and removed before anything else happened: the note is still under the old key
+		for _, r in pairs(store) do
+			if r.name == me and r.comp == here then rec = r end
+		end
+	end
+	if not rec or not rec.animated or not rec.list or comp:FindTool(me) then return end
+	-- only when a control it was on still exists and has nothing else connected to it now
+	local free, owners = {}, {}
+	for _, i in ipairs(rec.list) do
+		-- one of several nodes it was on may have been deleted long ago
+		pcall(function()
+			local t = i:GetTool()
+			if t ~= nil and comp:FindTool(t.Name) ~= nil and not i:GetConnectedOutput() then
+				free[#free + 1] = i
+				owners[t.Name] = t
+			end
+		end)
+	end
+	if #free == 0 then return end
+
+	-- Bring the modifier back for a moment, then hook its spline straight to the control. That is only
+	-- right when the last step was the removal and nothing but the removal, so what the comp looks like
+	-- before and after is compared: all nodes by name, and their settings as far as that is quick. If
+	-- that was not enough for all of them, it is not done this way
+	local before, saved, all = names(), {}, true
+	local stop = os.clock() + 0.25
+	for n, t in pairs(owners) do saved[n] = settings(t) end
+	for n, t in pairs(before) do
+		if os.clock() > stop then all = false break end
+		if saved[n] == nil then saved[n] = settings(t) end
+	end
+	-- When Fusion makes a path again it gives it new splines first and connects the old ones after that.
+	-- The new ones stay behind, connected to nothing
+	local function loose(t)
+		if t.ID ~= "BezierSpline" then return false end
+		local o = t:FindMainOutput(1)
+		return o ~= nil and next(o:GetConnectedInputs() or {}) == nil
+	end
+	-- takes those away and gives the splines their old names back, as far as those are free
+	local function tidy(top, tree)
+		pcall(function()
+			for n, t in pairs(names()) do if not before[n] and loose(t) then t:Delete() end end
+			local function name(t, was, depth)
+				if t.Name ~= was.name and depth < 8 and not comp:FindTool(was.name) then t:SetAttrs({ TOOLS_Name = was.name }) end
+				for id, x in pairs(was.by) do
+					local o = t[id] and t[id]:GetConnectedOutput()
+					if o then name(o:GetTool(), x, depth + 1) end
+				end
+			end
+			if top and tree then name(top, tree, 0) end
+		end)
+	end
+	-- When Fusion undoes a step it writes the last value into the path at the frame it is at now. That is one
+	-- key too many, or one that is off, and the path gets a point more too. This compares the keys with the
+	-- noted ones and says whether there is a difference like that. Then the keys as they are now, without
+	-- that one, go into the note: it can be older than the last change of a handle
+	local around = { -1e9, 1e9 }          -- the frames it was at then
+	local function moved(top, copy)
+		local nodes = copy and copy.nodes and (copy.nodes.Tools or copy.nodes)
+		local yes, no = false, false
+		local function walk(t, was, depth)
+			local old = nodes[was.name] and nodes[was.name].KeyFrames
+			if t.ID == "BezierSpline" and old then
+				local s = settings(t)
+				local now, more, off, missing = s and s.KeyFrames or {}, {}, {}, false
+				local function value(k) return type(k) == "table" and tonumber(k[1]) or tonumber(k) end
+				for at, k in pairs(old) do
+					if type(at) == "number" then
+						local a, b = value(k), value(now[at])
+						if not b then missing = true elseif a and math.abs(a - b) > 1e-6 then off[#off + 1] = at end
+					end
+				end
+				for at in pairs(now) do if type(at) == "number" and old[at] == nil then more[#more + 1] = at end end
+				local at = more[1] or off[1]
+				if missing or #more > 1 or #more == 0 and #off > 1 then
+					no = true
+				elseif #more == 0 and #off == 1 and (at < around[1] - 2 or at > around[2] + 2) then
+					no = true          -- not from the undo: a change the note does not know
+				elseif at then
+					yes = true
+					-- when it can not be worked out, the noted keys are used
+					local ok, done = pcall(uncut, now, at, #more == 0 and value(old[at]) or nil)
+					if ok and done then nodes[was.name].KeyFrames = now end
+				end
+			end
+			for id, x in pairs(was.by) do
+				local o = depth < 8 and t[id] and t[id]:GetConnectedOutput()
+				if o then walk(o:GetTool(), x, depth + 1) end
+			end
+		end
+		if not nodes or not copy.tree or not pcall(walk, top, copy.tree, 0) then return false end
+		return yes and not no
+	end
+	-- makes the spline or path again from the note and puts it on these controls
+	local function again(copy, list)
+		local old, top = names(), nil
+		comp:Paste(copy.nodes)
+		for n, t in pairs(names()) do
+			if not old[n] and t.ID == copy.id and (not top or n == copy.name) then top = t end
+		end
+		if not top then return false end
+		for _, i in ipairs(list) do i:ConnectTo(top:FindMainOutput(1)) end
+		tidy(top, (rec.copy or copy).tree)
+		return list[1]:GetConnectedOutput() ~= nil
+	end
+	-- is everything as before? tree = nodes that may be new, driven = settings that may differ
+	local function same(tree, driven)
+		local now = names()
+		for n in pairs(before) do if not now[n] then return false end end
+		for n, t in pairs(now) do if not before[n] and not tree[n] and not loose(t) then return false end end
+		for n, old in pairs(saved) do
+			local a, b = {}, {}
+			flat(old, a, 0, driven[n])
+			flat(settings(now[n]), b, 0, driven[n])
+			if table.concat(a) ~= table.concat(b) then return false end
+		end
+		return true
+	end
+	-- was it gone because of an undo? Then a redo brings it back, and there is nothing to do here.
+	-- Looking at all nodes took a moment: if a Ctrl+Z brought it back meanwhile, that is not a redo
+	if comp:FindTool(me) then return end
+	comp:Redo()
+	if comp:FindTool(me) then comp:Undo() return end
+	if not same({}, {}) then comp:Undo() end
+
+	-- Someone can press Ctrl+Z or Ctrl+Shift+Z while this is running. Then it stops right there and adds no
+	-- step of its own, because that would take away what can still be redone
+	if comp:FindTool(me) then return end
+	local t0 = comp.CurrentTime
+	comp:Undo()
+	local t1 = comp.CurrentTime
+	around = { math.min(t0, t1), math.max(t0, t1) }
+	local m = comp:FindTool(me)
+	local src = m and m.Value:GetConnectedOutput()
+	local only = false
+	if src and all then
+		-- the controls the modifier sits on are the only settings that may differ
+		local driven = {}
+		for _, l in ipairs({ rec.list, drives(m) }) do
+			for _, i in ipairs(l) do
+				pcall(function()
+					local n = i:GetTool().Name
+					driven[n] = driven[n] or {}
+					driven[n][i:GetAttrs().INPS_ID] = true
+				end)
+			end
+		end
+		only = same(above(m), driven)
+	end
+	if only then
+		local ok, list = pcall(drives, m)
+		if not ok or #list == 0 or not comp:FindTool(me) or not comp:FindTool(src:GetTool().Name) then return end
+		comp:StartUndo("Remove Overshoot Bounce, keep keyframes")
+		local ok, done = false, false
+		if moved(src:GetTool(), rec.copy) then ok, done = pcall(again, rec.copy, list) end
+		if not ok or not done then
+			for _, i in ipairs(list) do i:ConnectTo(src) end
+			tidy(src:GetTool(), rec.copy and rec.copy.tree)
+		end
+		comp:EndUndo(true)
+		return
+	end
+
+	-- the last step was something else, or more than that: leave it as it was and make the spline or
+	-- path again
+	local copy = m and copyOf(m) or rec.copy
+	comp:Redo()
+	if comp:FindTool(me) then return end
+	for _, i in ipairs(free) do
+		local ok, o = pcall(function() return comp:FindTool(i:GetTool().Name) and (i:GetConnectedOutput() or "free") end)
+		if not ok or o ~= "free" then return end
+	end
+	local made = false
+	if copy then
+		comp:StartUndo("Remove Overshoot Bounce, keep keyframes")
+		pcall(function() made = again(copy, free) end)
+		comp:EndUndo(true)
+	end
+	if not made then
+		print("Overshoot Bounce: the keyframes could not be put back by themselves. Undo (Ctrl+Z) brings the modifier back with them.")
+	end
+end)
+remember()
+]==]
+
+--------------------------------------------------------------------------------------------
+-- Reading ahead. The modifier itself only ever asks its own inputs for values. Asking an input of
+-- another node while Fusion is calculating can crash Resolve: Fusion then uses the request that node
+-- is working on, and that one may already be gone. A path answers on its own thread, and when the
+-- modifier is just being removed that answer never comes and Resolve hangs. So only plain number
+-- splines are asked for other frames, and they have to be connected to an input of the modifier.
+-- This script finds out what drives the control, connects those splines to the hidden inputs First
+-- and Second, and writes down the rest. "Samples":
+--   spline|name           a number spline, it is on Value itself
+--   xy|x|y                an XY path: First and Second are its X and Y. A number = that one has no keys
+--   bez|.. or poly|..     a curved path, see parsePath: First is how far along it is
+--   stack|settings|..     another Overshoot Bounce below this one, then what that one sits on, as above
+--   a,step|..             anything else: the values themselves, see parseSamples
+-- "Seen" is for the panel, and to find out if something changed:
+--   c1|keys of the first spline|keys of the second one, or a fingerprint of the path
+--   f1|a fingerprint of everything that feeds the modifier
+-- It writes nothing when nothing changed. force = 1: read the values again even if it looks the same.
+--------------------------------------------------------------------------------------------
+local SAMPLE = HEAD .. WAY .. [==[
+local force, again = %d, false
+again, force = force == 2, force == 1
+if late("sample") and not force then return end
+-- 2 = the splines are not the ones in the note. While a handle is dragged Fusion can still give the old
+-- keys here, so it looks once more a moment later
+pcall(function()
+	local m = comp:FindTool(me)
+	if not m then return end
+	local function find()
+		local o = m.Value:GetConnectedOutput()
+		return o and o:GetTool()
+	end
+	local src = find()
+	if not src then return end
+	if again and bmd and bmd.wait then
+		local function keysOf()
+			local parts, list = {}, {}
+			for _, t in pairs(above(src)) do if t.ID == "BezierSpline" then list[#list + 1] = t end end
+			table.sort(list, function(p, q) return p.Name < q.Name end)
+			for _, t in ipairs(list) do flat(settings(t), parts, 0) end
+			return table.concat(parts)
+		end
+		local was = keysOf()
+		for _ = 1, 3 do
+			bmd.wait(0.15)
+			m = comp:FindTool(me)
+			src = m and find()
+			if not src then return end
+			local now = keysOf()
+			if now == was then break end
+			was = now
+		end
+	end
+	local function feeds(id)
+		local i = src[id]
+		return i and i:GetConnectedOutput() or nil
+	end
+	local function onSpline(id)
+		local o = feeds(id)
+		return o and o:GetTool().ID == "BezierSpline" and o or nil
+	end
+	local function plain(id, value)
+		return not feeds(id) and math.abs((src:GetInput(id) or value) - value) < 1e-9
+	end
+	-- a spline as text, see parseCurve. The handles are distances from the key
+	local function write(spline)
+		local all, list, r = spline:GetKeyFrames() or {}, {}, {}
+		for t in pairs(all) do if type(t) == "number" then list[#list + 1] = t end end
+		table.sort(list)
+		for n, t in ipairs(list) do
+			local k, after, before = all[t], list[n + 1] or t, list[n - 1] or t
+			local flags, next = k.Flags or {}, list[n + 1] and all[list[n + 1]].Flags or {}
+			local kind = flags.StepOut and 2 or next.StepIn and 4 or (flags.Linear or not k.RH) and 1 or 0
+			local R, L = k.RH or {}, k.LH or {}
+			r[n] = string.format("%%.10g,%%.9g,%%.6g,%%.6g,%%.6g,%%.6g,%%d", t, k[1] or 0, R[1] or (after - t) / 3, R[2] or 0,
+				L[1] or (before - t) / 3, L[2] or 0, kind)
+		end
+		return table.concat(r, ";"), list
+	end
+	local function mark(list)
+		local parts = {}
+		for _, t in ipairs(list) do parts[#parts + 1] = t.Name; flat(settings(t), parts, 0) end
+		local s, h = table.concat(parts), 7
+		for i = 1, #s do h = (h * 131 + s:byte(i)) %% 2147483647 end
+		return #s .. ":" .. h
+	end
+	local at = m.Value          -- where the values are read
+	local function place(t)
+		local v = at[t]
+		if type(v) == "table" then return v[1] or 0, v[2] or 0 end
+		return tonumber(v) or 0, 0
+	end
+	local was, wasSeen = m:GetInput("Samples") or "", m:GetInput("Seen") or ""
+
+	-- Other Overshoot Bounces below this one: their settings are written down and the modifier works them
+	-- out itself. Only when none of those settings is animated
+	local stack, direct = "", src
+	for _ = 1, 6 do
+		if not src.ID:find("OvershootBounce") then break end
+		local n, free = describe(src)
+		local o = src.Value:GetConnectedOutput()
+		if not free or not o then stack, src, at = "", direct, m.Value break end
+		stack, src, at = stack .. "stack|" .. n .. "|", o:GetTool(), src.Value
+	end
+	if src.ID:find("OvershootBounce") then stack, src, at = "", direct, m.Value end
+	local text, seen, first, second = "", "", nil, nil
+
+	-- The whole curved path from its points. Which way Fusion measures the length is found out by
+	-- comparing with places it gives. Nothing comes back when it does not fit
+	local function whole(along, a, b)
+		local function points(t, depth)
+			if type(t) ~= "table" or depth > 9 then return end
+			local p = t.Points
+			if type(p) == "table" and type(p[1]) == "table" and p[1].X and p[1].Y and #p >= 2 then return p, t.Closed end
+			for _, v in pairs(t) do
+				local q, closed = points(v, depth + 1)
+				if q then return q, closed end
+			end
+		end
+		local o = src.PolyLine and src.PolyLine:GetConnectedOutput()
+		local p, closed = points(settings(o and o:GetTool() or src), 0)
+		if not p then return end
+		local center, size = src:GetInput("Center"), src:GetInput("Size") or 1
+		local cx, cy = type(center) == "table" and center[1] or 0.5, type(center) == "table" and center[2] or 0.5
+		local X, Y = wayPlaces(p, closed, cx, cy, size)
+		local f = comp:GetPrefs("Comp.FrameFormat") or {}
+		local wide = (f.Width or 16) * (f.AspectX or 1) / ((f.Height or 9) * (f.AspectY or 1))
+		local visited = {}
+		for k = 0, 24 do
+			local t = a + (b - a) * k / 24
+			local x, y = place(t)
+			visited[k + 1] = { along[t], x, y }
+		end
+		local best, which
+		for _, aspect in ipairs({ 1 / wide, 1, wide }) do
+			local L = wayLength(X, Y, aspect)
+			local len, off = L[#L], 0
+			if len > 0 then
+				for _, v in ipairs(visited) do
+					local i, j = 1, #L
+					while j - i > 1 do
+						local c = math.floor((i + j) / 2)
+						if L[c] <= v[1] * len then i = c else j = c end
+					end
+					local u = L[j] > L[i] and math.max(0, math.min(1, (v[1] * len - L[i]) / (L[j] - L[i]))) or 0
+					off = math.max(off, math.abs(X[i] + (X[j] - X[i]) * u - v[2]), math.abs(Y[i] + (Y[j] - Y[i]) * u - v[3]))
+				end
+				if not best or off < best then best, which = off, aspect end
+			end
+		end
+		if not best or best > 2e-4 then return end
+		local r = {}
+		for i, q in ipairs(p) do
+			r[i] = string.format("%%.9g,%%.9g,%%.9g,%%.9g,%%.9g,%%.9g", q.X, q.Y, q.LX or 0, q.LY or 0, q.RX or 0, q.RY or 0)
+		end
+		return string.format("bez|%%.9g,%%.9g,%%.9g,%%.9g,%%d|", cx, cy, size, which, closed and 1 or 0) .. table.concat(r, ";")
+	end
+
+	-- The values themselves, at even steps. With along they are sorted by how far along the path it is
+	local function values(keys, along)
+		local a, b = keys[1], keys[#keys]
+		if #keys < 2 then
+			local at = comp:GetAttrs()
+			a, b, keys = at.COMPN_GlobalStart, at.COMPN_GlobalEnd, {}
+		end
+		if not a or not b or b <= a then return "" end
+		-- four values per frame, fewer on long curves or when it would take more than about a sixth of a second
+		local c0 = os.clock()
+		for i = 0, 7 do place(a + (b - a) * i / 7) end
+		local most = math.max(16, math.min(2000, 0.15 / math.max(1e-6, (os.clock() - c0) / 8)))
+		local step = b - a <= 500 and 0.25 or b - a <= 1000 and 0.5 or 1
+		while (b - a) / step > most do step = step * 2 end
+		local list = {}
+		for i = 0, math.max(1, math.ceil((b - a) / step)) do
+			local t = a + i * step
+			local x, y = place(t)
+			list[i + 1] = { along and along[t] or t, x, y }
+		end
+		if along then table.sort(list, function(p, q) return p[1] < q[1] end) end
+		local ds, xs, ys, ks, last = {}, {}, {}, {}, nil
+		local flatY = not m.ID:find("Point")
+		for _, p in ipairs(list) do
+			if not along or not last or p[1] > last + 1e-7 then
+				last = p[1]
+				if along then ds[#ds + 1] = string.format("%%.9g", p[1]) end
+				xs[#xs + 1] = string.format("%%.8g", p[2])
+				if not flatY then ys[#ys + 1] = string.format("%%.8g", p[3]) end
+			end
+		end
+		local both = table.concat(xs, ",") .. "|" .. table.concat(ys, ",")
+		if along then return "poly|" .. table.concat(ds, ",") .. "|" .. both end
+		for i, t in ipairs(keys) do ks[i] = string.format("%%.10g", t) end
+		return string.format("%%.10g,%%.12g|", a, step) .. table.concat(ks, ",") .. "|" .. both
+	end
+
+	local kind = "other"
+	if src.ID == "BezierSpline" and not m.ID:find("Point") then
+		kind = "spline"
+	elseif src.ID == "XYPath" then
+		local x, y, c = feeds("X"), feeds("Y"), src:GetInput("Center")
+		if (x or y) and (not x or onSpline("X")) and (not y or onSpline("Y")) and plain("Size", 1) and plain("Angle", 0)
+			and not feeds("Center") and type(c) == "table" and c[1] == 0.5 and c[2] == 0.5 then kind = "xy" end
+	elseif src.ID == "PolyPath" and onSpline("Displacement") then
+		-- a path that changes its shape or place while it is played: only the values themselves help
+		kind = "way"
+		for _, i in pairs(src:GetInputList() or {}) do
+			local o = i:GetConnectedOutput()
+			if o and i:GetAttrs().INPS_ID ~= "Displacement" then
+				local t, many = o:GetTool(), 0
+				for k in pairs(t.ID == "BezierSpline" and t:GetKeyFrames() or { 1, 2 }) do if type(k) == "number" then many = many + 1 end end
+				if many > 1 then kind = "other" end
+			end
+		end
+	end
+
+	-- anything else at the bottom: then the values are read, with all modifiers in them
+	if kind == "other" then stack, src, at = "", direct, m.Value elseif stack ~= "" then was = was:match("^stack|.*|(%%a+|.*)$") or "" end
+	if kind == "spline" then
+		text, seen = "spline|" .. src.Name, "c1|" .. write(src) .. "|"
+		if stack ~= "" then first = at:GetConnectedOutput() end
+	elseif kind == "xy" then
+		first, second = onSpline("X"), onSpline("Y")
+		text = "xy|" .. (first and "" or string.format("%%.9g", src:GetInput("X"))) .. "|" .. (second and "" or string.format("%%.9g", src:GetInput("Y")))
+		seen = "c1|" .. (first and write(first:GetTool()) or "") .. "|" .. (second and write(second:GetTool()) or "")
+	elseif kind == "way" then
+		first = onSpline("Displacement")
+		local curve, keys = write(first:GetTool())
+		if #keys >= 2 then
+			-- the shape, without how far along it is
+			local list, o = { src }, feeds("PolyLine")
+			if o then list[2] = o:GetTool() end
+			local shape = mark(list)
+			seen = "c1|" .. curve .. "|" .. shape
+			if not force and (was:find("^bez|") or was:find("^poly|")) and wasSeen:match("|([^|]*)$") == shape then
+				-- the same path. When not all of it is known, other keys can reach places that are new
+				if was:find("^bez|") or wasSeen == seen then text = was end
+			end
+			if text == "" then
+				local ok, t = pcall(whole, src.Displacement, keys[1], keys[#keys])
+				text = ok and t or values(keys, src.Displacement)
+			end
+		end
+	else
+		local list, set, keys = {}, {}, {}
+		for _, t in pairs(above(src)) do
+			list[#list + 1] = t
+			if t.ID == "BezierSpline" then
+				for k in pairs(t:GetKeyFrames() or {}) do
+					if type(k) == "number" and not set[k] then set[k] = true; keys[#keys + 1] = k end
+				end
+			end
+		end
+		table.sort(list, function(p, q) return p.Name < q.Name end)
+		table.sort(keys)
+		seen = "f1|" .. mark(list)
+		text = not force and wasSeen == seen and was ~= "" and was or values(keys)
+	end
+
+	was, text = m:GetInput("Samples") or "", stack .. text
+	local changed = was ~= text or wasSeen ~= seen
+	-- Only when they are not connected that way yet, and left alone when nothing changed: the notes are
+	-- right then. A connection is a step in the undo list, so this one is taken out of it again (false).
+	-- Otherwise Ctrl+Z would only ever take back this and never get any further
+	local join = {}
+	for id, o in pairs(changed and { First = first or false, Second = second or false } or {}) do
+		local c = m[id]:GetConnectedOutput()
+		if (c and c:GetTool().Name or "") ~= (o and o:GetTool().Name or "") then join[id] = o end
+	end
+	if next(join) ~= nil then
+		comp:StartUndo("Overshoot Bounce")
+		pcall(function()
+			for id, o in pairs(join) do
+				if o then m[id]:ConnectTo(o) else m[id]:ConnectTo() end
+			end
+		end)
+		comp:EndUndo(false)
+	end
+	if was ~= text then m:SetInput("Samples", text) end
+	if wasSeen ~= seen then m:SetInput("Seen", seen) end
+	if changed then
+		-- the calculation runs in a copy of the modifier with another key, so look for the name as well
+		for k, rec in pairs(store) do
+			if rec.comp == here and (k == key or rec.name == me) then rec.copy = copyOf(m) end
+		end
+	end
+end)
+]==]
+
+--------------------------------------------------------------------------------------------
+-- The finished curve of a path in the Spline editor. Fusion only draws the result of a modifier there when
+-- it is a number, and here it is a position. So on a path the modifier for numbers is put on the hidden
+-- input Way, with the same spline on its own Way, and gets these settings as a text in its "Samples":
+--   show|stack|settings|..|spline|
+-- It gives how far along the path it is, with the effect. Nothing else reads that value, so the motion
+-- never depends on it. It has no scripts of its own, and it goes when this modifier goes. The spline is not
+-- on its Value or First: Fusion keeps the value of inputs it reports, and an undone removal then writes that
+-- into the spline as an extra key at the current frame.
+--------------------------------------------------------------------------------------------
+local SHOW = HEAD .. [==[
+if late("show") then return end
+pcall(function()
+	local m = comp:FindTool(me)
+	if not m or not m.ID:find("Point") then return end
+	local below, stack = m:GetInput("Samples") or "", ""
+	while below:find("^stack|") do
+		local s, rest = below:match("^(stack|[^|]*|)(.*)$")
+		stack, below = stack .. (s or ""), rest or ""
+	end
+	local first = (below:find("^bez|") or below:find("^poly|")) and m.First:GetConnectedOutput()
+	local function helper()
+		local o = m.Way:GetConnectedOutput()
+		return o and o:GetTool()
+	end
+	local h = helper()
+	-- not steps of their own in the undo list (false), like First and Second
+	local function quietly(f)
+		comp:StartUndo("Overshoot Bounce")
+		pcall(f)
+		comp:EndUndo(false)
+	end
+	if not first then
+		if h then quietly(function() m.Way:ConnectTo() end) end
+		return
+	end
+	local text = "show|stack|" .. describe(m) .. "|" .. stack .. "spline|"
+	local from = h and h.Way:GetConnectedOutput()
+	if not from or from:GetTool().Name ~= first:GetTool().Name then
+		quietly(function()
+			local fresh = not h
+			if not h then
+				m:AddModifier("Way", "Fuse.OvershootBounce")
+				h = helper()
+			end
+			h:SetInput("Samples", text)
+			h.Way:ConnectTo(first)
+			-- Fusion lists it in the Modifiers tab, so its name says what it is
+			if fresh then h:SetAttrs({ TOOLS_Name = me .. "Curve" }) end
+		end)
+	end
+	if h and h:GetInput("Samples") ~= text then h:SetInput("Samples", text) end
+end)
+]==]
+
+--------------------------------------------------------------------------------------------
+-- The checkboxes. There is a fixed set of them, number 1 for the first move and so on. When
+-- keys are added or deleted, this script moves the ticks along, so they stay on the same moves.
+-- "Moves" remembers the moves and what was ticked by itself. As long as nobody clicked a
+-- checkbox of effect 1, it plays wherever the motion stops or turns around.
+--------------------------------------------------------------------------------------------
+local TICKS = HEAD .. [==[
+local new, count, EFFECTS, SLOTS = %q, %d, %d, %d
+-- REMAP (tested outside Resolve)
+local function parse(text)
+	local moves, state = {}, {}
+	local a, b = (text or ""):match("^([^|]*)|?(.*)$")
+	for s, e, stop in a:gmatch("([^:,]+):([^:,]+):(%%d)") do
+		moves[#moves + 1] = { s = tonumber(s), e = tonumber(e), stop = tonumber(stop) }
+	end
+	for mode, bits in b:gmatch("(%%u)(%%d*)") do state[#state + 1] = { mode = mode, bits = bits } end
+	return moves, state
+end
+-- ticks[i][k] = 0 or 1 now; returns the ticks as they should be and the text to remember
+local function remap(oldText, newText, ticks)
+	local old, state = parse(oldText)
+	local now = parse(newText)
+	local result, words = {}, {}
+	for i = 1, EFFECTS do
+		local st = state[i] or { mode = "A", bits = ("0"):rep(SLOTS) }
+		local seen = {}
+		for k = 1, SLOTS do seen[k] = ticks[i][k] > 0.5 and "1" or "0" end
+		local mode = (st.mode == "M" or (state[i] and table.concat(seen) ~= st.bits)) and "M" or "A"
+		local r = {}
+		for k = 1, SLOTS do
+			local m = now[k]
+			local tick = 0
+			if not m then
+				tick = 0
+			elseif mode == "A" then
+				tick = i == 1 and m.stop or 0
+			elseif #now == #old then
+				tick = ticks[i][k]
+			else
+				local from, whole, best = nil, false, 0
+				for q, o in ipairs(old) do
+					if math.abs(o.e - m.e) < 0.01 then from, whole = q, true break end
+					local shared = math.min(o.e, m.e) - math.max(o.s, m.s)
+					if shared > best then from, best = q, shared end
+				end
+				if from then
+					tick = ticks[i][math.min(from, SLOTS)]
+					if not whole and m.stop == 0 then tick = 0 end
+				elseif i == 1 then
+					tick = m.stop
+				end
+			end
+			r[k] = tick > 0.5 and 1 or 0
+		end
+		-- the last checkbox also stands for all later moves
+		if mode == "A" and i == 1 and now[SLOTS] then r[SLOTS] = 1 end
+		result[i] = r
+		words[i] = mode .. table.concat(r)
+	end
+	return result, newText .. "|" .. table.concat(words)
+end
+-- END REMAP
+pcall(function()
+	local m = comp:FindTool(me)
+	if not m then return end
+	-- while a project loads there can be a moment with only some of the keys: skip that
+	local out = m.Value:GetConnectedOutput()
+	local src = out and out:GetTool()
+	if not src then return end
+	if src.ID == "BezierSpline" then
+		local n = 0
+		for t in pairs(src:GetKeyFrames() or {}) do if type(t) == "number" then n = n + 1 end end
+		if n ~= count then return end
+	end
+	local old = m:GetInput("Moves") or ""
+	local ticks, read = {}, checks(m)
+	for i = 1, EFFECTS do
+		ticks[i] = {}
+		for k = 1, SLOTS do
+			local id = "Move" .. i .. "_" .. k
+			ticks[i][k] = read(id) or m:GetInput(id) or 0
+		end
+	end
+	local want, text = remap(old, new, ticks)
+	for i = 1, EFFECTS do
+		for k = 1, SLOTS do
+			if (ticks[i][k] > 0.5 and 1 or 0) ~= want[i][k] then m:SetInput("Move" .. i .. "_" .. k, want[i][k]) end
+		end
+	end
+	if text ~= old then m:SetInput("Moves", text) end
+end)
+remember()
+]==]
+
+-- the buttons: Add shows the next effect, Remove takes the last one away
+local ADD = HEAD .. [==[
+local which, EFFECTS = %q, %d
+pcall(function()
+	local m = comp:FindTool(me)
+	if not m then return end
+	comp:StartUndo(which .. " Effect")
+	m:SetInput(which, 0)
+	local add = which == "Add"
+	for i = add and 1 or EFFECTS, add and EFFECTS or 2, add and 1 or -1 do
+		if (m:GetInput("Use" .. i) < 0.5) == add then m:SetInput("Use" .. i, add and 1 or 0) break end
+	end
+	comp:EndUndo(true)
+end)
+remember()
+]==]
+
+-- the All and None buttons of one effect
+local TICKALL = HEAD .. [==[
+local i, button, on, SLOTS = %d, %q, %d, %d
+pcall(function()
+	local m = comp:FindTool(me)
+	if not m then return end
+	m:SetInput(button .. i, 0)
+	-- only as many as there are moves
+	local count = 0
+	for _ in (m:GetInput("Moves") or ""):match("^[^|]*"):gmatch("[^,]+") do count = count + 1 end
+	comp:StartUndo(on == 1 and "Tick all moves" or "Untick all moves")
+	for k = 1, SLOTS do
+		local want = on == 1 and k <= count and 1 or 0
+		if (m:GetInput("Move" .. i .. "_" .. k) or 0) ~= want then m:SetInput("Move" .. i .. "_" .. k, want) end
+	end
+	comp:EndUndo(true)
+end)
+remember()
+]==]
+
+-- for a modifier with other Overshoot Bounces on top: have those look what changed
+local TELL = HEAD .. [==[
+local function tell(m, depth)
+	for _, i in ipairs(m and depth < 7 and drives(m) or {}) do
+		local t = i:GetTool()
+		if t.ID:find("OvershootBounce") then
+			-- setting its note to nothing makes it look, see NotifyChanged
+			if t:GetInput("Seen") ~= "" then t:SetInput("Seen", "") end
+			tell(t, depth + 1)
+		end
+	end
+end
+if not late("tell") then pcall(tell, comp:FindTool(me), 0) end
+]==]
+
+-- the scripts run a moment later, when Fusion is done with what it is doing
+local function run(me, script, ...)
+	KEY = KEY or tostring(me)
+	local args = { ... }
+	pcall(function() me.Comp:Execute(string.format(script, me.Name, KEY, os.clock(), unpack(args))) end)
+end
+
+--------------------------------------------------------------------------------------------
+-- The Fuse
+--------------------------------------------------------------------------------------------
+local fps = 24
+local MODES = { [0] = "Overshoot", "Bounce", "Anticipation" }
+local fx = {}          -- the inputs of each effect
+local val = {}         -- their last known values, for the picture
+local all = { Finish = 1, Random = 0, Seed = 1, Same = 0, Invert = 0, Samples = "", Seen = "" }
+local sent             -- the last list of moves that went to the checkboxes
+
+local function readRate(me)
+	pcall(function()
+		local r = me.Comp:GetPrefs("Comp.FrameFormat").Rate
+		if type(r) == "number" and r > 0 then fps = r end
+	end)
+end
+
+local OWN = { "Use", "Type", "Amount", "Count", "Rest", "Settle", "Pull" }     -- the settings of one effect
+
+local function toEffect(v, pick)
+	local mode = MODES[floor(v.Type + 0.5)] or "Overshoot"
+	return {
+		on = v.Use > 0.5,
+		mode = mode,
+		pick = pick,
+		amount = v.Amount,
+		count = v.Count,
+		settle = fps * max(0.01, v.Settle),
+		part = (mode == "Anticipation" and v.Pull or v.Rest) / 100,
+	}
+end
+
+-- the times of the keys on the splines behind these inputs, sorted
+local function readKeys(...)
+	local set, keys = {}, {}
+	for _, input in ipairs({ ... }) do
+		if input.Source then
+			pcall(function()
+				local op = input.Source.Owner
+				local t = -1e6
+				for _ = 1, 5000 do
+					local k = op:GetNextKeyTime(t)
+					k = k ~= nil and tonumber(k)
+					if not k or k <= t or k > 1e6 then break end
+					if not set[k] then set[k] = true; keys[#keys + 1] = k end
+					t = k
+				end
+			end)
+		end
+	end
+	table.sort(keys)
+	return keys
+end
+
+local paths = {}
+local function pathOf(samples)
+	if paths.text ~= samples then paths = { text = samples, path = parsePath(samples) } end
+	return paths.path
+end
+
+-- The curve from its pieces, like assemble, but with the other Overshoot Bounces below this one in it:
+-- "stack|settings|" stands in front for each of them, the upper one first
+local function build(samples, first, keys1, second, keys2)
+	local text, rest = samples:match("^stack|([^|]*)|(.*)$")
+	if not text then return assemble(samples, pathOf(samples), first, keys1, second, keys2) end
+	local get, keys = build(rest, first, keys1, second, keys2)
+	if not get or #keys < 2 then return end
+	local n, effects = {}, {}
+	for v in text:gmatch("[^,]+") do n[#n + 1] = tonumber(v) end
+	-- the last one, invert, is missing in notes from before it was there
+	local all = 4 + EFFECTS * (#OWN + SLOTS)
+	if #n ~= all and #n ~= all + 1 then return end
+	for i = 1, EFFECTS do
+		local at, v = 4 + (i - 1) * (#OWN + SLOTS), {}
+		for k, id in ipairs(OWN) do v[id] = n[at + k] end
+		effects[i] = toEffect(v, function(k) return n[at + #OWN + min(k, SLOTS)] > 0.5 end)
+	end
+	local M = newMotion(get, keys, effects, { finish = n[1] > 0.5, same = n[2] > 0.5, random = n[3], seed = n[4], invert = (n[all + 1] or 0) > 0.5 })
+	local way = WAYS[get]
+	local function whole(t)
+		if way then return way.path(way.along(t) + M.far(t)) end
+		local x, y = get(t)
+		local ox, oy = M.extra(t)
+		return x + ox, y + oy
+	end
+	if way then WAYS[whole] = { along = function(t) return way.along(t) + M.far(t), 0 end, path = way.path } end
+	return whole, keys
+end
+
+-- The curve as the script wrote it down, for the panel. Nothing is asked of Fusion here: the panel is
+-- drawn on another thread than the one that calculates
+local noted = {}
+local function writtenCurve(samples, seen)
+	if noted.samples ~= samples or noted.seen ~= seen then
+		noted = { samples = samples, seen = seen }
+		noted.get, noted.keys = parseSamples(samples)
+		if not noted.get then
+			local a, b = tostring(seen or ""):match("^c1|([^|]*)|([^|]*)$")
+			if a then
+				local x, xk = parseCurve(a)
+				local y, yk
+				if samples:find("^xy|") or samples:find("|xy|", 1, true) then y, yk = parseCurve(b) end
+				noted.get, noted.keys = build(samples, x, xk, y, yk)
+			end
+		end
+	end
+	if noted.get and #noted.keys >= 2 then return noted.get, noted.keys end
+end
+
+-- The same curve while a frame is calculated, always up to date: read from the splines on this
+-- modifier's own inputs, never from inputs of other nodes. When a value can not be read, because Fusion
+-- has stopped this calculation, it ends right there and nothing is kept
+local known = {}
+local function liveCurve(samples, seen, own)
+	local x, y
+	if own then
+		x = self:FindInput("Way")
+		x = x.Source and x
+	elseif samples == "spline" then
+		-- saved by the first version, which did not write down the name
+		x = InValue
+	elseif samples:find("^spline|") then
+		-- only if it still is that spline. Anything else must not be asked for other frames
+		if InValue.Source.Owner.Name == samples:sub(8) then x = InValue end
+	elseif samples:find("^stack|") or samples:find("^xy|") or samples:find("^bez|") or samples:find("^poly|") then
+		local below = samples
+		while below:find("^stack|") do below = below:match("^stack|[^|]*|(.*)$") or "" end
+		x, y = self:FindInput("First"), self:FindInput("Second")
+		x, y = x.Source and x, y.Source and y
+		if below:find("^xy|") then
+			local a, b = below:match("^xy|([^|]*)|([^|]*)$")
+			if (a == "") ~= (x and true or false) or (b == "") ~= (y and true or false) then x, y = nil, nil end
+		else
+			y = nil
+		end
+	end
+	if not x and not y then
+		local get, keys = writtenCurve(samples, seen)
+		return get, keys, seen, false
+	end
+	local function reader(input)
+		if not input then return end
+		local values = {}
+		return function(t)
+			local v = values[t]
+			if not v then
+				v = input:GetSource(t, REQF_SecondaryTime).Value
+				values[t] = v
+			end
+			return v
+		end, readKeys(input)
+	end
+	local gx, kx = reader(x)
+	local gy, ky = reader(y)
+	-- did it change? The keys, and two places between each pair, which move when a handle moves
+	local h, count = 7, 0
+	local function add(v)
+		count = count + 1
+		h = (h * 131 + floor(v * 1048576 + 0.5) % 2147483647) % 2147483647
+	end
+	for _, l in ipairs({ { gx or false, kx }, { gy or false, ky } }) do
+		local get, keys = l[1], l[2]
+		for j, t in ipairs(get and keys or {}) do
+			add(t)
+			add(get(t))
+			local u = keys[j + 1]
+			if u then
+				add(get(t + (u - t) * 0.31))
+				add(get(t + (u - t) * 0.69))
+			end
+		end
+	end
+	local print = count .. ":" .. h
+	if known.print ~= print or known.samples ~= samples or known.count > 3000 then
+		known = { print = print, samples = samples, count = 0 }
+		known.get, known.keys = build(samples, gx, kx, gy, ky)
+	end
+	known.count = known.count + 1
+	if known.get and #known.keys >= 2 then return known.get, known.keys, print, true end
+	return nil, nil, print, true
+end
+
+-- is this the one that only shows the curve of a path? See SHOW
+local function shows(samples) return not POINT and samples:sub(1, 5) == "show|" end
+
+local function show(input, yes) input:SetAttrs({ IC_Visible = yes and true or false }) end
+
+-- The Value control takes over the settings in "Look". Fusion reports them as INPN_MaxScale,
+-- INPN_IC_Center or INPI_IC_Steps and takes them as INP_MaxScale, ICD_Center and IC_Steps: the
+-- letter after INP is the kind of value. The kind has to be right, and a count of 0 must not be
+-- passed on: a screw with IC_Steps = 0 crashes Fusion (it divides by it)
+local looks, dressed = "", {}
+-- The default only counts while there are keyframes. A plain value that equals the default is left
+-- out when a comp is saved, and would come back as the 0 from Create
+local usual = 0
+local function setDefault(animated)
+	if not POINT then InValue:SetAttrs({ INP_Default = animated and usual or 0 }) end
+end
+local function dress(text)
+	if text == looks or text == "" then return end
+	looks = text
+	local a, group, words = {}, false, nil
+	for key, v in text:gmatch("([^\t\n]+)\t([^\n]*)") do
+		local kind, name = key:match("^INP(%u+)_(.+)$")
+		local ic = name and name:match("^IC_(.+)$")
+		if kind == "ST" and name:find("_String$") then
+			-- the names in a list or on a row of buttons
+			words = {}
+			local id = name:find("^MultiButton") and "MBTNC_AddButton" or "CCS_AddString"
+			for w in (v .. "\31"):gmatch("([^\31]*)\31") do words[#words + 1] = { [id] = w } end
+			if name:find("^MultiButton") then words.MBTNC_StretchToFit = true end
+		elseif name == "IC_ControlGroup" then
+			group = true
+		elseif key == "INPS_Name" then
+			a.LINKS_Name = v
+		elseif key == "INPID_InputControl" then
+			a.INPID_InputControl = v
+		elseif ic and not ic:find("_") then
+			if kind == "N" then a["ICD_" .. ic] = tonumber(v)
+			elseif kind == "I" and tonumber(v) ~= 0 then a["IC_" .. ic] = tonumber(v)
+			elseif kind == "B" then a["IC_" .. ic] = v == "1"
+			elseif kind == "S" then a["ICS_" .. ic] = v end
+		elseif name and not name:find("_") and not (POINT and name:find("^Default")) then
+			if kind == "N" or kind == "I" then a["INP_" .. name] = tonumber(v)
+			elseif kind == "B" then a["INP_" .. name] = v == "1" end
+		end
+	end
+	-- one channel of a color or one end of a range: that control only works with all its inputs
+	if group then a.INPID_InputControl = "SliderControl" end
+	-- what an earlier control had and this one does not
+	for k, v in pairs(dressed) do
+		if a[k] == nil then
+			if type(v) == "boolean" then a[k] = false elseif k == "ICD_Center" then a[k] = 0 end
+		end
+	end
+	local was = dressed
+	dressed = a
+	usual, a.INP_Default = a.INP_Default or 0, nil
+	InValue:SetAttrs(a)
+	setDefault(InValue.Source ~= nil)
+	-- names can only be added, not taken away: just once
+	if words and not was.words then InValue:SetAttrs(words) end
+	dressed.words = words or was.words
+end
+
+-- 1, 2, 3, 5 as "1-3, 5"
+local function ranges(list)
+	local r, k = {}, 1
+	while k <= #list do
+		local m = k
+		while list[m + 1] == list[m] + 1 do m = m + 1 end
+		r[#r + 1] = m > k + 1 and list[k] .. "-" .. list[m] or m > k and list[k] .. ", " .. list[m] or tostring(list[k])
+		k = m + 1
+	end
+	local text = table.concat(r, ", ")
+	return #text > 16 and text:sub(1, 16):match("^(.*),") .. ", ..." or text
+end
+
+-- Fusion lists the one that only shows a curve in the Modifiers tab too, and that can not be switched off.
+-- Its settings do nothing, so there is only a line of text
+local bare = false
+local function plainPanel()
+	if bare or not InView then return end
+	bare = true
+	for _, input in ipairs({ InValue, InFinish, InInvert, InSame, InRandom, InSeed, InAdd, InRemove }) do show(input, false) end
+	for _, f in ipairs(fx) do
+		for _, input in pairs(f) do show(input, false) end
+	end
+	InView:SetAttrs({ LINKS_Name = "<center>Only draws the finished curve in the Spline editor.<br>Nothing to set here.</center>",
+		INPS_StatusText = "Belongs to the Overshoot Bounce on this path and goes away together with it" })
+end
+
+-- labels, what is visible, and the picture
+local drawn            -- what the panel shows now
+local function refresh(me)
+	if not InView then return end
+	-- Fusion reports every single input when a modifier is added, undone or loaded. Drawing each time
+	-- would take more than a second
+	local now = { all.Finish, all.Invert, all.Random, all.Seed, all.Same, all.Samples, all.Seen, fps }
+	for i = 1, EFFECTS do
+		for _, id in ipairs(OWN) do now[#now + 1] = val[i][id] or "" end
+		for k = 1, SLOTS do now[#now + 1] = val[i]["Move" .. k] or "" end
+	end
+	now = table.concat(now, "\t")
+	if now == drawn then return end
+	drawn = now
+	local get, keys = writtenCurve(all.Samples, all.Seen)
+	local real = get ~= nil and #keys >= 2
+	if not real then
+		-- nothing animated yet: show a plain move as an example
+		keys = { 0, fps, example = true }
+		get = function(t) local u = max(0, min(1, t / fps)); return u * u * (3 - 2 * u), 0 end
+	end
+	local finish = all.Finish > 0.5
+	local effects, longest = {}, 0
+	for i = 1, EFFECTS do
+		effects[i] = toEffect(val[i], function(k) return val[i]["Move" .. min(k, SLOTS)] > 0.5 end)
+		if effects[i].on and effects[i].mode ~= "Anticipation" and not finish then longest = max(longest, effects[i].settle) end
+	end
+	local motion = newMotion(get, keys, effects, { finish = finish, same = all.Same > 0.5, random = all.Random, seed = all.Seed, invert = all.Invert > 0.5 })
+	local moves = motion.moves
+
+	-- what stands next to the checkboxes: with up to four moves also their frames, if that fits. Fusion cuts
+	-- longer text off: a third of the row has room for one digit, half of it for nine characters
+	local frames = #moves <= 4 and {} or nil
+	for k, j in ipairs(moves) do
+		local text = string.format("%d: %g-%g", k, keys[j - 1], keys[j])
+		if #text > 9 then frames = nil end
+		if frames then frames[k] = text end
+	end
+
+	local free, busy = false, false
+	for i = 1, EFFECTS do
+		local on, f = effects[i].on, fx[i]
+		free = free or not on
+		for k, input in pairs(f) do
+			if not k:find("^Move") and k ~= "Use" then show(input, on) end
+		end
+		local lands = effects[i].mode ~= "Anticipation"
+		show(f.Count, on and lands)
+		local bounce = effects[i].mode == "Bounce"
+		f.Count:SetAttrs({ LINKS_Name = bounce and "Bounces" or "Swings",
+			INPS_StatusText = bounce and "How many times it bounces off the value. Fewer when there is little time to settle"
+				or "How many times it swings past the value, up and down counted separately. Fewer when there is little time to settle" })
+		-- the title says what is inside, also when it is folded
+		local title, list = "Effect " .. i .. ": " .. effects[i].mode, {}
+		if real and #moves > 1 then
+			for k, j in ipairs(moves) do if motion.plays(i, j) then list[#list + 1] = k end end
+			title = title .. (#list == 0 and " (no moves)" or #list == #moves and " (all moves)" or (#list == 1 and " (move " or " (moves ") .. ranges(list) .. ")")
+		end
+		f.Nest:SetAttrs({ LINKS_Name = title })
+		show(f.Rest, on and lands and finish)
+		show(f.Settle, on and lands and not finish)
+		show(f.Pull, on and not lands)
+		busy = busy or on and lands
+		for _, k in ipairs({ "Moves", "All", "None" }) do show(f[k], on and real and #moves > 1) end
+		for k = 1, SLOTS do
+			local j = moves[k]
+			show(f["Move" .. k], on and real and #moves > 1 and j)
+			if j then
+				f["Move" .. k]:SetAttrs({ LINKS_Name = k == SLOTS and #moves > SLOTS and k .. "+"
+					or frames and frames[k] or tostring(k), ICD_Width = (frames or #moves == 4 or #moves > 9) and 0.5 or 0.333 })
+			end
+		end
+	end
+	-- side by side; on its own a button takes the whole row
+	local final = 1
+	for i = 2, EFFECTS do if effects[i].on then final = i end end
+	show(InAdd, free)
+	show(InRemove, final > 1)
+	InAdd:SetAttrs({ ICD_Width = final > 1 and 0.5 or 1 })
+	InRemove:SetAttrs({ LINKS_Name = "Remove Effect " .. final, ICD_Width = free and 0.5 or 1 })
+	show(InFinish, busy)
+	show(InInvert, busy)
+	InFinish:SetAttrs({ LINKS_Name = all.Invert > 0.5 and "Start on the Keyframe" or "Finish on the Keyframe" })
+	show(InSeed, all.Random > 0)
+	show(InSame, #moves > 1 and (all.Same > 0.5 or motion.uneven()))
+
+	local a, b = keys[1], keys[#keys]
+	local extra = max(longest * 1.1, (b - a) * 0.05)
+	local from, to = a - (b - a) * 0.03, b + extra
+	if motion.inverted then from, to = a - extra, b + (b - a) * 0.03 end
+	local line, moving, two, goal, only = get, motion, false, nil, nil
+	if POINT and real then
+		line, moving, two, goal, only = pictureOf(get, motion, from, to)
+		InView:SetAttrs({ INPS_StatusText = (goal and "How far along the path it is, from its start to its end (dashed lines). Grey: your keyframes. Orange: the result."
+			or two and "Orange: X. Blue: Y, how far from where they start. Darker lines: your keyframes. Bright lines: the result." or "Grey: your keyframes. Orange: the result.")
+			.. " Lighter areas: where it pulls back or settles" })
+	end
+	local bmp = drawBitmap(line, keys, moving, from, to, two, goal, only)
+	InView:SetAttrs({ LINKS_Name = "<center><img width='" .. W .. "' height='" .. H
+		.. "' src='data:image/bmp;base64," .. base64(bmp) .. "'></center>" })
+
+	if real and #moves > 0 then
+		local list = motion.list()
+		if list ~= sent then
+			sent = list
+			run(me, TICKS, list, #keys, EFFECTS, SLOTS)
+		end
+	end
+	if POINT and (WAYS[get] or InWay.Source) then run(me, SHOW) end
+end
+
+function Create()
+	if POINT then
+		InValue = self:AddInput("Position", "Value", {
+			LINKID_DataType = "Point",
+			INPID_InputControl = "OffsetControl",
+			INPID_PreviewControl = "CrosshairControl",
+			-- Not told about other frames here: Fusion then remembers the value of one of those as the
+			-- value of this input, and writes it into the path at the current frame when a removal is
+			-- undone. First and Second are told instead
+			INP_DoNotifyChanged = true,
+			LINK_Main = 1,
+			})
+	else
+		InValue = self:AddInput("Value", "Value", {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "ScrewControl",
+			INP_DoNotifyChanged = true,
+			INP_ForceSecondaryTimeNotify = true,
+			LINK_Main = 1,
+			})
+	end
+
+	InView = self:AddInput("Curve", "Curve", {
+		LINKID_DataType = "Text",
+		INPID_InputControl = "LabelControl",
+		LBLC_MultiLine = true,
+		INPS_StatusText = "Grey: your keyframes. Orange: the result. Lighter areas: where it pulls back or settles",
+		IC_NoLabel = true,
+		IC_NoReset = true,
+		INP_External = false,
+		INP_Passive = true,
+		})
+
+	InFinish = self:AddInput("Finish on the Keyframe", "Finish", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "CheckboxControl",
+		INP_Integer = true,
+		INP_Default = 1,
+		INPS_StatusText = "On: the move arrives earlier and has settled exactly at the keyframe. Off: it arrives at the keyframe and settles after it",
+		INP_DoNotifyChanged = true,
+		})
+
+	InInvert = self:AddInput("Invert", "Invert", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "CheckboxControl",
+		INP_Integer = true,
+		INP_Default = 0,
+		INPS_StatusText = "Mirrors the effects in time: they build up at the first keyframe and the move then arrives normally at the second. Your keyframes and their easing stay as they are",
+		INP_DoNotifyChanged = true,
+		})
+
+	InSame = self:AddInput("Same Size on Every Move", "Same", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "CheckboxControl",
+		INP_Integer = true,
+		INP_Default = 0,
+		IC_Visible = false,
+		INPS_StatusText = "Off: small moves swing less than large ones. On: every move swings as far as the largest one",
+		INP_DoNotifyChanged = true,
+		})
+
+	InRandom = self:AddInput("Randomness", "Random", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "SliderControl",
+		INP_Default = 0,
+		INP_MinAllowed = 0,
+		INP_MaxAllowed = 1,
+		INPS_StatusText = "Makes every move a little different: strength, number of swings and settle time",
+		INP_DoNotifyChanged = true,
+		})
+	InSeed = self:AddInput("Random Seed", "Seed", {
+		INPS_StatusText = "Another number gives another variation",
+		LINKID_DataType = "Number",
+		INPID_InputControl = "SliderControl",
+		INP_Integer = true,
+		INP_Default = 1,
+		INP_MinAllowed = 0,
+		INP_MaxAllowed = 100000,
+		INP_MaxScale = 100,
+		IC_Visible = false,
+		INP_DoNotifyChanged = true,
+		})
+
+	for i = 1, EFFECTS do
+		local f, v = {}, { Use = i == 1 and 1 or 0, Type = 0, Amount = 1, Count = 3, Rest = 60, Settle = 0.8, Pull = 25 }
+		for k = 1, SLOTS do v["Move" .. k] = 0 end
+		fx[i], val[i] = f, v
+
+		f.Nest = self:BeginControlNest("Effect " .. i, "Effect" .. i, true, {})
+		f.Use = self:AddInput("Use", "Use" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "CheckboxControl",
+			INP_Integer = true,
+			INP_Default = v.Use,
+			INP_External = false,
+			IC_Visible = false,
+			INP_DoNotifyChanged = true,
+			})
+		f.Type = self:AddInput("Type", "Type" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "MultiButtonControl",
+			INP_Integer = true,
+			INP_Default = 0,
+			IC_Visible = i == 1,
+			MBTNC_StretchToFit = true,
+			MBTNC_ForceButtons = true,
+			MBTNC_ShowToolTip = true,
+			IC_NoLabel = true,
+			INPS_StatusText = "Overshoot goes past the value, Bounce hits it and bounces back, Anticipation pulls back before the move",
+			{ MBTNC_AddButton = "Overshoot", MBTNCS_ToolTip = "Goes past your value and settles" },
+			{ MBTNC_AddButton = "Bounce", MBTNCS_ToolTip = "Hits your value and bounces back from it" },
+			{ MBTNC_AddButton = "Anticipation", MBTNCS_ToolTip = "Pulls back a little before it goes" },
+			INP_DoNotifyChanged = true,
+			})
+		f.Moves = self:AddInput("Play on Moves", "MovesLabel" .. i, {
+			LINKID_DataType = "Text",
+			INPID_InputControl = "LabelControl",
+			INP_External = false,
+			INP_Passive = true,
+			ICD_Width = 0.5,
+			IC_Visible = false,
+			INPS_StatusText = "The moves this effect plays on. The numbers are the same as in the curve",
+			})
+		for _, k in ipairs({ "All", "None" }) do
+			f[k] = self:AddInput(k, k .. i, {
+				LINKID_DataType = "Number",
+				INPID_InputControl = "ButtonControl",
+				INP_Default = 0,
+				INP_External = false,
+				INP_Passive = true,
+				ICD_Width = 0.25,
+				IC_Visible = false,
+				INPS_StatusText = k == "All" and "Play this effect on every move" or "Untick every move of this effect",
+				INP_DoNotifyChanged = true,
+				})
+		end
+		for k = 1, SLOTS do
+			f["Move" .. k] = self:AddInput(tostring(k), "Move" .. i .. "_" .. k, {
+				LINKID_DataType = "Number",
+				INPID_InputControl = "CheckboxControl",
+				INP_Integer = true,
+				INP_Default = 0,
+				INP_External = false,
+				ICD_Width = 0.5,
+				IC_Visible = false,
+				INP_DoNotifyChanged = true,
+				})
+		end
+		f.Amount = self:AddInput("Strength", "Amount" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "SliderControl",
+			INP_Default = v.Amount,
+			INP_MinAllowed = 0,
+			INP_MaxScale = 2,
+			IC_Visible = i == 1,
+			INPS_StatusText = "1 = normal, 2 = twice as strong, type a number for more. Normal is 15% of the distance moved (Bounce 25%, Anticipation 10%)",
+			INP_DoNotifyChanged = true,
+			})
+		f.Count = self:AddInput("Swings", "Count" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "SliderControl",
+			INP_Integer = true,
+			INP_Default = v.Count,
+			INP_MinAllowed = 1,
+			INP_MaxAllowed = 20,
+			INP_MinScale = 1,
+			INP_MaxScale = 6,
+			INPS_StatusText = "How often it swings past the value or bounces off it. They always fill the settle time. Fewer when there is little time to settle",
+			IC_Visible = i == 1,
+			INP_DoNotifyChanged = true,
+			})
+		f.Rest = self:AddInput("Settle Time %", "Rest" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "SliderControl",
+			INP_Integer = true,
+			INP_Default = v.Rest,
+			INP_MinAllowed = 10,
+			INP_MaxAllowed = 90,
+			INP_MinScale = 20,
+			INP_MaxScale = 80,
+			INPS_StatusText = "How much of the time between the two keyframes is used for settling. Higher = the move arrives earlier. With Anticipation, only the time after pulling back counts",
+			IC_Visible = i == 1,
+			INP_DoNotifyChanged = true,
+			})
+		f.Settle = self:AddInput("Settle Time (s)", "Settle" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "SliderControl",
+			INP_Default = v.Settle,
+			INP_MinAllowed = 0.05,
+			INP_MaxAllowed = 5,
+			INP_MinScale = 0.2,
+			INP_MaxScale = 2,
+			INPS_StatusText = "How long it settles after the keyframe, in seconds. Shorter when the next move starts sooner",
+			IC_Visible = false,
+			INP_DoNotifyChanged = true,
+			})
+		f.Pull = self:AddInput("Pull Back Time %", "Pull" .. i, {
+			LINKID_DataType = "Number",
+			INPID_InputControl = "SliderControl",
+			INP_Integer = true,
+			INP_Default = v.Pull,
+			INP_MinAllowed = 5,
+			INP_MaxAllowed = 50,
+			INP_MinScale = 10,
+			INP_MaxScale = 50,
+			INPS_StatusText = "How much of the time between the two keyframes is used for pulling back",
+			IC_Visible = false,
+			INP_DoNotifyChanged = true,
+			})
+		self:EndControlNest()
+	end
+
+	InRemove = self:AddInput("Remove Effect", "Remove", {
+		INPS_StatusText = "Takes the last effect away. The others stay",
+		LINKID_DataType = "Number",
+		INPID_InputControl = "ButtonControl",
+		INP_Default = 0,
+		INP_External = false,
+		INP_Passive = true,
+		IC_Visible = false,
+		ICD_Width = 0.5,
+		INP_DoNotifyChanged = true,
+		})
+	InAdd = self:AddInput("Add Effect", "Add", {
+		INPS_StatusText = "Adds another effect on top of the others",
+		LINKID_DataType = "Number",
+		INPID_InputControl = "ButtonControl",
+		INP_Default = 0,
+		INP_External = false,
+		INP_Passive = true,
+		INP_DoNotifyChanged = true,
+		})
+	-- notes the modifier keeps for itself, saved with the comp
+	InSamples = self:AddInput("Samples", "Samples", {
+		LINKID_DataType = "Text",
+		INPID_InputControl = "TextEditControl",
+		INP_External = false,
+		IC_Visible = false,
+		INP_DoNotifyChanged = true,
+		})
+	-- the splines behind a path, see "Reading ahead"
+	InFirst = self:AddInput("First", "First", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "SliderControl",
+		INP_DoNotifyChanged = true,
+		INP_ForceSecondaryTimeNotify = true,
+		INP_Required = false,
+		IC_Visible = false,
+		})
+	InSecond = self:AddInput("Second", "Second", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "SliderControl",
+		INP_DoNotifyChanged = true,
+		INP_ForceSecondaryTimeNotify = true,
+		INP_Required = false,
+		IC_Visible = false,
+		})
+	-- only for the Spline editor, see SHOW. Never asked for by itself while a frame is calculated
+	InWay = self:AddInput(POINT and "Along the Path" or "Keyframes", "Way", {
+		LINKID_DataType = "Number",
+		INPID_InputControl = "SliderControl",
+		INP_SendRequest = false,
+		INP_Required = false,
+		IC_Visible = false,
+		})
+	InSeen = self:AddInput("Seen", "Seen", {
+		LINKID_DataType = "Text",
+		INPID_InputControl = "TextEditControl",
+		INP_External = false,
+		INP_Passive = true,
+		IC_Visible = false,
+		INP_DoNotifyChanged = true,
+		})
+	InLook = self:AddInput("Look", "Look", {
+		LINKID_DataType = "Text",
+		INPID_InputControl = "TextEditControl",
+		INP_External = false,
+		INP_Passive = true,
+		IC_Visible = false,
+		INP_DoNotifyChanged = true,
+		})
+	InMoves = self:AddInput("Moves", "Moves", {
+		LINKID_DataType = "Text",
+		INPID_InputControl = "TextEditControl",
+		INP_External = false,
+		INP_Passive = true,
+		IC_Visible = false,
+		})
+
+	OutResult = self:AddOutput("Result", "Result", {
+		LINKID_DataType = DATATYPE,
+		LINK_Main = 1,
+		})
+end
+
+-- When a frame comes again, something further up may have changed. At one and the same time that always
+-- counts, so that nothing is missed while something is dragged. When the time goes back, as in playing
+-- backwards or with motion blur, a few times per second are enough
+local function newWatch()
+	local last, at, clock = 1e9, nil, -100
+	return function(t)
+		local back, still = t <= last, t == last
+		last = t
+		if not back or not still and t ~= at and abs(os.clock() - clock) < 0.25 then return false end
+		at, clock = t, os.clock()
+		return true
+	end
+end
+local reported, toldAlong = newWatch(), newWatch()
+function NotifyChanged(inp, param, time)
+	if inp == nil then return end
+	if inp == InSamples and param ~= nil then all.Samples = param.Value end
+	if shows(all.Samples) then
+		pcall(plainPanel)
+		return
+	end
+	if inp == InFirst or inp == InSecond then
+		if toldAlong(tonumber(time) or -1e9) and inp.Source and InValue.Source then run(self, SAMPLE, 0) end
+		return
+	elseif inp == InValue then
+		if reported(tonumber(time) or -1e9) and InValue.Source then run(self, SAMPLE, 0) end
+		return
+	elseif param ~= nil then
+		if inp == InLook then
+			pcall(dress, param.Value)
+			return
+		end
+		if inp == InAdd or inp == InRemove then
+			if param.Value > 0.5 then run(self, ADD, inp == InAdd and "Add" or "Remove", EFFECTS) end
+			return
+		end
+		for k, input in pairs({ Finish = InFinish, Random = InRandom, Seed = InSeed, Same = InSame, Invert = InInvert, Samples = InSamples, Seen = InSeen }) do
+			if inp == input then all[k] = param.Value end
+		end
+		for i, f in ipairs(fx) do
+			if inp == f.All or inp == f.None then
+				if param.Value > 0.5 then run(self, TICKALL, i, inp == f.All and "All" or "None", inp == f.All and 1 or 0, SLOTS) end
+				return
+			end
+			for k, input in pairs(f) do
+				if inp == input and val[i][k] ~= nil then val[i][k] = param.Value end
+			end
+		end
+	end
+	if inp == InSeen and all.Seen == "" and InValue.Source then
+		-- asked for by the one below
+		run(self, SAMPLE, 1)
+		return
+	end
+	if inp ~= InSeen and looks:find("ABOVE\t1", 1, true) then run(self, TELL) end
+	pcall(refresh, self)
+end
+
+-- Was the modifier really removed, or is Fusion only closing the comp, the project or itself? Closing
+-- also disconnects and removes everything, but only a removal reports that Value lost its spline just
+-- before. A script that runs while a comp is being closed crashes Resolve, so without that report
+-- nothing is run at all.
+local lost = -100     -- when Value lost its spline
+
+function OnAddToFlow()
+	lost = -100
+	readRate(self)
+	drawn = nil
+	if shows(all.Samples) then
+		pcall(plainPanel)
+		return
+	end
+	run(self, REMEMBER)
+	if InValue.Source then run(self, SAMPLE, 0) end
+	pcall(refresh, self)
+end
+function OnConnected(inp, old, new)
+	-- the script itself connects these two
+	if inp ~= InValue or shows(all.Samples) then return end
+	if inp == InValue then pcall(setDefault, new ~= nil) end
+	-- new is empty while the modifier is being removed: ask for nothing then
+	if new == nil then
+		if inp == InValue then lost = os.clock() end
+		return
+	end
+	run(self, REMEMBER)
+	run(self, SAMPLE, 0)
+	pcall(refresh, self)
+end
+function OnRemoveFromFlow()
+	if os.clock() - lost < 1 and not shows(all.Samples) then run(self, RESTORE) end
+	lost = -100
+end
+
+-- Fusion runs Process in its own copy of this file, where the tables filled in Create are
+-- empty, so the inputs are looked up by their ID here
+local rateRead = -100
+local askedAt = -100
+local before, live     -- the fingerprint at the last frame, and if it came from the splines themselves
+local repeated = newWatch()
+
+-- Is what the script wrote down still right? If not, have it look again. Fusion does not say when
+-- something further up was edited, but it calculates the frame again then. So the script looks whenever
+-- a frame comes again, and whenever the splines are not the ones of the frame before. It also reads
+-- the values again when the value at this frame is not the one in the notes, but at most every two
+-- seconds, because there are nodes that give another value every time
+local agreed = {}         -- the last splines and note that were compared
+-- is the curve the same as the one in the note? Compared between the keys, where a handle shows
+local function outdated(get, keys, print, samples, seen)
+	if agreed.print ~= print or agreed.seen ~= seen or agreed.samples ~= samples then
+		agreed = { print = print, seen = seen, samples = samples, off = false, asked = 0, at = -100 }
+		local old, oldKeys = writtenCurve(samples, seen)
+		if old and #oldKeys ~= #keys then
+			agreed.off = true
+		elseif old and #keys <= 200 then
+			local most, size = 0, 1e-9
+			for i = 2, #keys do
+				local a, b = keys[i - 1], keys[i]
+				local x0, y0 = get(a)
+				for k = 1, 3 do
+					local x, y = get(a + (b - a) * k / 3)
+					local u, v = old(a + (b - a) * k / 3)
+					most = max(most, abs(x - u), abs(y - v))
+					size = max(size, abs(x - x0), abs(y - y0))
+				end
+			end
+			agreed.off = most > 1e-3 * size
+		end
+	end
+	return agreed.off
+end
+local function checkFresh(req, samples, print, alive, here, get, keys, seen)
+	local T, force = req.Time, false
+	-- a few times at most for the same splines and note, a second apart
+	if alive and get and outdated(get, keys, print, samples, seen) and agreed.asked < 3 and abs(os.clock() - agreed.at) > 1 then
+		agreed.asked, agreed.at = agreed.asked + 1, os.clock()
+		before, live = print, alive
+		run(self, SAMPLE, 2)
+		return
+	end
+	local again = repeated(T) and not (alive and samples:find("^spline"))
+	-- not when the splines were just taken off: that is how it starts when a comp is closed
+	if live and not alive then again = false elseif before ~= print then again = true end
+	before, live = print, alive
+	if not get then
+		force = true
+	elseif not samples:find("^spline") and not samples:find("^xy|") then
+		local a, step = samples:match("^([^,|]+),([^,|]+)|")
+		a, step = tonumber(a), tonumber(step)
+		-- the values themselves were only read at certain frames, between the first and last key
+		if not a or T >= a and T <= keys[#keys] and abs((T - a) / step - floor((T - a) / step + 0.5)) < 1e-6 then
+			local x, y = get(T)
+			local u, v = POINT and here.X or here.Value, POINT and here.Y or 0
+			force = abs(x - u) + abs(y - v) > 5e-4 * (POINT and 1 or 1 + abs(u))
+		end
+	end
+	if force and abs(os.clock() - askedAt) <= 2 then force = false end
+	if force then askedAt = os.clock() end
+	if force or again then run(self, SAMPLE, force and 1 or 0) end
+end
+
+-- the motion of the last frame, used again as long as nothing changed
+local last = {}
+
+local function calculate(req, here)
+	local function read(id) return self:FindInput(id):GetValue(req).Value end
+	local samples = read("Samples")
+	local seen = read("Seen")
+	local get, keys, print, alive = liveCurve(samples, seen)
+	pcall(checkFresh, req, samples, print, alive, here, get, keys, seen)
+	if not get then return 0, 0 end
+
+	local set = { samples, print, fps, read("Finish"), read("Same"), read("Random"), read("Seed"), read("Invert") }
+	local effects = {}
+	-- how many checkboxes count: as many as the last motion of this curve had moves
+	local moves = last.print == print and last.samples == samples and last.moves or SLOTS
+	for i = 1, EFFECTS do
+		local v, ticks = { Use = read("Use" .. i) }, {}
+		if v.Use > 0.5 then
+			for _, k in ipairs(OWN) do v[k] = read(k .. i); set[#set + 1] = v[k] end
+			if moves > 1 then
+				for k = 1, moves do ticks[k] = read("Move" .. i .. "_" .. k) > 0.5; set[#set + 1] = ticks[k] and 1 or 0 end
+			end
+		else
+			v = { Use = 0, Type = 0, Amount = 0, Count = 1, Rest = 60, Settle = 1, Pull = 25 }
+			set[#set + 1] = "off"
+		end
+		effects[i] = toEffect(v, function(k) return ticks[min(k, SLOTS)] end)
+	end
+	local id = table.concat(set, " ", 4)
+	if last.id ~= id or last.print ~= print or last.samples ~= samples or last.fps ~= fps or last.get ~= get then
+		local motion = newMotion(get, keys, effects, { finish = set[4] > 0.5, same = set[5] > 0.5, random = set[6], seed = set[7], invert = set[8] > 0.5 })
+		last = { id = id, print = print, samples = samples, fps = fps, get = get, motion = motion, moves = min(#motion.moves, SLOTS) }
+	end
+	return last.motion.extra(req.Time)
+end
+
+function Process(req)
+	local here = InValue:GetValue(req)
+	if abs(os.clock() - rateRead) > 1 then
+		readRate(self)
+		rateRead = os.clock()
+	end
+	if not here or not InValue.Source then
+		local samples = not POINT and self:FindInput("Samples"):GetValue(req).Value or ""
+		if shows(samples) then
+			local ok, v = pcall(function()
+				local get = liveCurve(samples:sub(6), "", true)
+				return (get(req.Time))
+			end)
+			if not ok then known, v = {}, 0 end
+			here = Number(v or 0)
+		end
+		OutResult:Set(req, here)
+		return
+	end
+	local ok, ox, oy = pcall(calculate, req, here)
+	if not ok then
+		-- Fusion has stopped this calculation: keep nothing of it
+		known, last, ox, oy = {}, {}, 0, 0
+	end
+	if POINT then
+		OutResult:Set(req, Point(here.X + ox, here.Y + oy))
+	else
+		OutResult:Set(req, Number(here.Value + ox))
+	end
+end
