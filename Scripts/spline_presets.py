@@ -1,17 +1,25 @@
-# Spline Presets: easing presets as buttons in Fusion's Spline panel, DaVinci Resolve Studio on Windows (by vizion1y - coded with Claude)
+# Spline Presets: easing presets as buttons in Fusion's Spline panel and on the Edit page, DaVinci Resolve Studio on Windows
+# (by vizion1y - coded with Claude)
 
 # SETTING: where the buttons go. A change counts from the next start of Resolve. To switch at once, type presetsrow()
 # in Resolve's Console (Workspace > Console, Lua): it changes this line, too. presetsrow(true) and presetsrow(false) say which.
 #   False   bottom left in the Spline panel's list
-#   True    in the row below the curves, in place of everything Fusion has there (its buttons, Time and Value).
-#           When there are too many for the row, scroll it with the mouse wheel or the thin bar below them.
+#   True    in the row below the curves, in place of the buttons Fusion has there. Time and Value stay.
+#           When there are too many for the room, scroll them with the mouse wheel or the thin bar below them.
 REPLACE_FUSION_ROW = False
+# The icon at the left end of that row hides the presets and brings them back, wherever they are. It is remembered.
 # Shift+click a preset to apply it the other way round in time: an ease in becomes the matching ease out.
 # Drag a preset to put it somewhere else. The order is saved, and it is the same in both places.
 # PRESET FILES: your own presets are in presets.json in %APPDATA%\vizion1y-curvepresets. You can replace that file, or put
 #   more preset files next to it under any name that ends with .json: the buttons show the presets of all of them, each
 #   curve once, and follow a change at once. Only presets.json is ever written; remove a preset of another file and it is
 #   only hidden. There is room for 14 own presets in the list and for 100 in the row.
+
+# EDIT PAGE: the icon with the curve in the toolbar of the Keyframes panel, left of the arrow,
+#   shows and hides a bar with the same presets. A click changes the selected keyframes, or with none selected every visible
+#   curve at the playhead. One undo takes it all back. A clip's own curves can't be set from a script, so the keyframe
+#   panel is told about the new handles with the same Qt signal that it sends itself when a handle is dragged. If Resolve
+#   keeps its curves differently one day, a click changes nothing and says so.
 
 # INSTALL (needs Resolve Studio, the free version can't run this)
 #   1. Close Resolve. This was called Preset Buttons before. If you have that version, delete preset_buttons.py and
@@ -26,8 +34,13 @@ REPLACE_FUSION_ROW = False
 #   starts again, or with presetson().
 # TURN OFF FOR GOOD: close Resolve and move spline-presets.scriptlib somewhere else. REMOVE: delete both files.
 #   Your own presets are in %APPDATA%\vizion1y-curvepresets.
-# GOOD TO KNOW: this relies on undocumented parts of Fusion and has only been run with Resolve Studio 21.1.1 on one PC.
-#   Save your work and try it in an empty project first, also after every Resolve update.
+# GOOD TO KNOW: this is a beta. It relies on undocumented parts of Resolve and has only been run on one PC: the buttons in
+#   Fusion with Resolve Studio 21.1.1 and 21.2.2, the Edit page part with 21.2.2 only. On another version the first click on
+#   the Edit page only says that it isn't tested there, the next one tries it.
+#   Save your work and try it in an empty project first.
+#   Can't be set on the Edit page: Position curves that Resolve doesn't show as a curve. A title whose curve
+#   was clicked in Fusion's own Spline panel can keep an old handle: the bar then undoes its change and says so, and
+#   reopening the project helps.
 #   If no buttons appear, VizionTools-buttons.log and VizionTools-qt.log in %TEMP% say what happened.
 #
 # This program runs next to Resolve and ends with it. It puts the buttons into the panel, sends them their list, and
@@ -35,10 +48,11 @@ REPLACE_FUSION_ROW = False
 #   python spline_presets.py          start by hand (a second start does nothing)
 #   python spline_presets.py --stop   takes the buttons out again and ends the running one
 #
-# This file has two halves: first the Python part, which runs outside Resolve, then three Lua texts that Resolve runs:
+# This file has two halves: first the Python part, which runs outside Resolve, then four Lua texts that Resolve runs:
 #   CURVES    reads and writes the curves, once for every click
 #   BUTTONS   the buttons themselves
-#   INSTALL   puts BUTTONS into Resolve, once
+#   EDIT      the icon and the window on the Edit page, with everything they do
+#   INSTALL   puts BUTTONS and EDIT into Resolve, once each
 import os
 import sys
 # other scripts can lie in the same folder: never take one of them for a part of Python, and write nothing there
@@ -57,7 +71,8 @@ from ctypes import wintypes
 STORE = os.path.join(os.environ["APPDATA"], "vizion1y-curvepresets", "presets.json")
 ICONS = os.path.join(os.path.dirname(STORE), "icons")      # always writable
 LOG = os.path.join(os.environ["TEMP"], "VizionTools-buttons.log")
-UI_CLASS, MY_CLASS = "VizionPresetsUi", "VizionPresetsHelper"
+UI_CLASS, EDIT_CLASS, MY_CLASS = "VizionPresetsUi", "VizionEditPresetsUi", "VizionPresetsHelper"
+EDIT_OFF, EDIT_STATE, EDIT_LOOK = 0x8001, 0x8005, 0x8006
 
 STOP = "--stop" in sys.argv
 AUTOSTART = "--autostart" in sys.argv      # started by Resolve itself (spline-presets.scriptlib)
@@ -111,6 +126,7 @@ for _f, _r, _a in (
 APP = 0x8000
 ATTACH, STATUS, ANSWER, OFF, ROWS, KEYS = APP + 1, APP + 2, APP + 3, APP + 4, APP + 6, APP + 7     # to the buttons
 CLICK, RIGHT, MOVE, LOST = APP + 1, APP + 2, APP + 3, APP + 4            # from them
+SWITCH = APP + 7      # the presets in Fusion were shown (1) or hidden (0)
 WHO, ROW = APP + 5, APP + 6      # from another helper: whose are you? From presetsrow(): the setting was changed (1: on)
 
 
@@ -352,11 +368,11 @@ class Presets(object):
         if not self.save(self.seq[:i] + self.seq[i + 1:], None, hidden):
             return False, "The change could not be saved"
         self.removed = (curve, i, self.names.pop(tuple(curve), None), extra)
-        return True, "Removed (right-click plus to bring it back)"
+        return True, "Removed"
 
     def restore(self):
         if not self.removed:
-            return False, "Nothing to bring back"
+            return False, ""
         c, at, name, extra = self.removed
         ok, text = self.insert(c, at, TWIN, extra)
         if ok:
@@ -454,6 +470,42 @@ def style(path, plus=False):
             'border:1px solid #1a1a1a;border-radius:7px;padding:0;margin:0;min-width:0;min-height:0}'
             'QPushButton:hover{background-color:%s;background-image:url("%s")}'
             'QPushButton:pressed{background-color:%s;background-image:url("%s")}' % (fill(0x21), rest, fill(0x30), over, fill(0x3A), down))
+
+
+def switch_style(on):
+    """the icon that shows and hides the presets, white while they are there: four tiles with curves, as on the Edit page"""
+    def one(colour):
+        body = "".join('<rect x="%s" y="%s" width="7" height="7" rx="1" fill="none" stroke="@" stroke-width="1"/>' % p for p in ((1.5, 1.5), (11.5, 1.5), (1.5, 11.5), (11.5, 11.5)))
+        body += "".join('<path d="%s" fill="none" stroke="@" stroke-width="1.1" stroke-linecap="round"/>' % p for p in (
+            "M3.3 6.8L6.8 3.3", "M13.3 6.8C16 6.8 16.8 6 16.8 3.3", "M3.3 16.8C3.3 14 4 13.3 6.8 13.3", "M13.3 16.8C15.8 16.8 14.3 13.3 16.8 13.3"))
+        p = os.path.join(ICONS, "fusion-switch-%s.svg" % colour[1:])
+        if not os.path.isfile(p):
+            os.makedirs(ICONS, exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">%s</svg>' % body.replace("@", colour))
+        return p.replace("\\", "/")
+    return ('QPushButton{border:0;padding:0;margin:0;background:transparent;min-width:20px;max-width:20px;min-height:20px;max-height:20px;image:url("%s")}'
+            'QPushButton:hover{image:url("%s")}' % (one("#ffffff" if on else "#929292"), one("#ffffff" if on else "#e0e0e0")))
+
+
+def switch_file():
+    return os.path.join(ICONS, "fusion-switch.txt")
+
+
+def switched(on=None):
+    """are the presets in Fusion shown? on: remember that"""
+    try:
+        if on is None:
+            with open(switch_file(), encoding="ascii") as f:
+                return f.read(1) != "0"
+        os.makedirs(ICONS, exist_ok=True)
+        with open(switch_file(), "w", encoding="ascii") as f:
+            f.write("1" if on else "0")
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log("the switch:", repr(e))
+    return True if on is None else on
 
 
 # ---------------- the Spline list's checkmarks ----------------
@@ -732,6 +784,7 @@ def read_curve():
 # ---------------- the thread that does the work ----------------
 class Helper(threading.Thread):
     daemon = True
+    last = None                     # the latest message from the Edit page's bar
     files, shown = False, None      # something changed in the presets' folder; the list the buttons have
 
     def __init__(self, presets, hwnd):
@@ -743,6 +796,7 @@ class Helper(threading.Thread):
         self.ui = None
         self.items = []
         self.tries, self.next_try, self.attach_wait = 0, 0.0, 1.0
+        self.edit_done, self.edit_tries, self.edit_next, self.given_up = False, 0, 0.0, False
         self.pid, self.gone = 0, 0
         self.quiet, self.watching, self.over = False, False, False
         self.turned = False                # the setting was changed meanwhile, the buttons don't know yet
@@ -762,13 +816,14 @@ class Helper(threading.Thread):
             name = self.presets.names.get(tuple(c), "")      # the third part makes it an own one: "=" and its name, for the text field
             tip = plain(name.replace("\\", "\u29f5")) or curve_text(c)
             r.append((tip, style(curve_path(c)), "=" + name))
-        r.append(("Add the selected keys' curve as a preset\\nNo key selected: the checked curve at the playhead", style("M14 9V19M9 14H19", True)))
+        r.append(("Add the selected keys' curve as a preset\\nNo key selected: the checked curve at the playhead\\nRight-click: bring back the one removed last", style("M14 9V19M9 14H19", True)))
         return r
 
     def push(self):
         self.gen += 1
         self.items = list(self.presets.seq)
         lines = ["%d\t%d" % (self.gen, self.hwnd)] + ["\t".join(b) for b in self.buttons()]
+        send_text(self.ui, 9, "%d\t%s\t%s" % (switched(), switch_style(True), switch_style(False)))
         ok = send_text(self.ui, 1, "\n".join(lines)) == 1
         self.shown = (self.items, dict(self.presets.names)) if ok else None
         return ok
@@ -800,6 +855,7 @@ class Helper(threading.Thread):
     def read_files(self):
         self.files = False
         self.presets.load()
+        self.edit_look()
         if self.ui and self.shown != (self.presets.seq, self.presets.names):
             ok = self.push()
             self.files = not ok                    # not answered: once more in a second
@@ -832,6 +888,10 @@ class Helper(threading.Thread):
             self.watch()
         if not h:
             return True
+        self.edit_page(h)
+        if self.given_up:
+            self.quiet = self.edit_done
+            return True
         ui = message_window(UI_CLASS, self.pid)
         if not ui:
             self.ui = None
@@ -840,7 +900,8 @@ class Helper(threading.Thread):
                 if now < self.next_try:
                     return True        # Resolve is busy while it starts: they can still come
                 log("the buttons could not be put in, giving up")
-                return False
+                self.given_up = True       # the Edit page has its own
+                return True
             if now < self.next_try or self.view.read()[0] not in ("open", "closed"):      # closed is fine: ready before it is opened
                 return True
             self.tries += 1
@@ -860,7 +921,61 @@ class Helper(threading.Thread):
             self.ui, self.next_try = ui, 0.0
             log("list sent", self.push())
         self.follow()
+        self.quiet = self.quiet and self.edit_done
         return True
+
+    def edit_page(self, h):
+        """The Edit page's part. Its toolbar is made together with Resolve's window and stays, so this is done after the start.
+        It reads the presets itself; its clicks arrive in edited()."""
+        t = time.time()
+        if self.edit_done or t < self.edit_next or self.view.read()[0] == "off" or not self.view.r or not self.view.r.GetCurrentPage():
+            return                         # no page: no project is open yet
+        self.edit_tries, self.edit_next = self.edit_tries + 1, t + 2 ** min(self.edit_tries, 6)
+        ui = message_window(EDIT_CLASS, self.pid)
+        if ui:
+            icons = send(ui, EDIT_LOOK)
+        elif self.edit_tries > 1:          # put in only once: if it went wrong, trying again could make it worse
+            if self.edit_tries > 5:
+                log("Edit page: no answer from INSTALL")
+                self.edit_done = True
+            return
+        else:
+            self.view.f.Execute(install_text(int(h), EDIT, ""))
+            for _ in range(40):
+                time.sleep(0.05)
+                ui = message_window(EDIT_CLASS, self.pid)
+                if ui:
+                    break
+            icons = send(ui, EDIT_STATE) if ui else None
+            icons = icons and icons >> 4
+        if icons or self.edit_tries > 8:
+            self.edit_done = True
+            log("Edit page:", "ready" if icons else "its toolbar was not found")
+
+    def edit_look(self):
+        """the list has changed"""
+        ui = message_window(EDIT_CLASS, self.pid)
+        if ui:
+            send(ui, EDIT_LOOK, 1)
+
+    def edited(self, cmd, curve, more):
+        """a click on the Edit page's bar"""
+        ui = message_window(EDIT_CLASS, self.pid)
+        c = clean(curve)
+        if cmd == "add":                   # the plus: the bar has read this curve
+            changed, text = self.presets.insert(curve)
+        else:
+            changed, text = (self.presets.restore() if cmd == "restore" else self.presets.remove(c) if cmd == "remove" else
+                             self.presets.rename(c, more) if cmd == "rename" else self.presets.move(c, int(more)))
+        log("Edit page:", cmd, c or "", "ok" if changed else "not done", text)
+        self.shown_everywhere()
+        if text and not changed:           # what worked is seen anyway
+            send_text(ui, 1, "0" + text)
+
+    def shown_everywhere(self):
+        if self.ui:
+            self.push()
+        self.edit_look()
 
     def follow(self):
         """Each comp has its own Spline panel. As soon as one is known, buttons.lua hears from Qt when a comp is opened or closed
@@ -963,6 +1078,7 @@ class Helper(threading.Thread):
                 return
             changed, text = self.presets.move(self.items[i - 1], to - 1)
             log("move", i, "to", to, "ok" if changed else "not done " + text)
+            self.edit_look()
             self.push()                    # also when it failed: the buttons show the saved order again
             self.tip(i, text)
             return
@@ -986,9 +1102,6 @@ class Helper(threading.Thread):
                     text = r.get("text") or "Resolve did not answer"
                 else:
                     changed, text = self.presets.insert(r["curve"])
-                    if changed:
-                        text = "Saved " + curve_text(clean(r["curve"]))
-                        text += " from " + r["name"] if r.get("name") else ""
             else:
                 r = apply(inverse(self.items[i - 1]) if shift else self.items[i - 1])
                 ok = r["result"] == "ok"
@@ -1006,8 +1119,9 @@ class Helper(threading.Thread):
         send(self.ui, ANSWER, 0, None)
         if changed:
             self.push()
+            self.edit_look()
             i = min(i, len(self.items) + 1) if right and not plus else len(self.items) + 1      # renamed or removed: stay there
-        self.tip(i, text)
+        self.tip(i, "" if changed else text)
 
     def run(self):
         while True:
@@ -1016,7 +1130,7 @@ class Helper(threading.Thread):
                 while m and not m[0] and not self.q.empty():      # of several quick left clicks only the last one counts
                     m = self.q.get() or m
                 if m:
-                    self.clicked(*m)
+                    (self.edited if m[0] == "edit" else self.clicked)(*m[m[0] == "edit":])
             except queue.Empty:
                 pass
             except Exception as e:
@@ -1062,16 +1176,19 @@ def take_over(other):
     return ended and only_one()
 
 
-def install_text(hwnd):
-    """the Lua text Fusion runs once: INSTALL with BUTTONS and Resolve's window as its arguments"""
-    return "(function(...)\n%s\nend)([=====[\n%s]=====], %d%s)" % (INSTALL, BUTTONS, hwnd, ui_options())
+def install_text(hwnd, part=None, options=None):
+    """the Lua text Fusion runs once: INSTALL with BUTTONS (or EDIT) and Resolve's window as its arguments"""
+    return "(function(...)\n%s\nend)([=====[\n%s]=====], %d%s)" % (INSTALL, part or BUTTONS, hwnd, ui_options() if options is None else options)
 
 
 def main():
     other = message_window(MY_CLASS)
     if STOP:
         ui = message_window(UI_CLASS)
-        print("buttons:", "taken out" if ui and send(ui, OFF) else "none", "| helper:", "stopped" if other else "not running")
+        edit = message_window(EDIT_CLASS)
+        if edit:
+            send(edit, EDIT_OFF)
+        print("buttons:", "taken out" if ui and send(ui, OFF) else "none", "| Edit page:", "taken out" if edit else "none", "| helper:", "stopped" if other else "not running")
         if other:
             u.PostMessageW(other, 0x10, 0, 0)
         return
@@ -1093,6 +1210,10 @@ def main():
             helper[0].turned = helper[0].files = True      # files: the row has room for more of them
             helper[0].q.put(None)
             return 1
+        if m == SWITCH and helper[0]:
+            switched(bool(w))
+            log("presets in Fusion", "shown" if w else "hidden")
+            return 1
         if m == WHO:
             return helper[0].pid if helper[0] else 0
         if m == LOST and helper[0]:
@@ -1105,11 +1226,17 @@ def main():
             return 1
         if m == 0x4A and helper[0]:
             d = ctypes.cast(ctypes.c_void_p(l), ctypes.POINTER(INDATA)).contents
-            if d.kind not in (3, 4, 6):
+            if d.kind not in (3, 4, 6, 8):
                 return 0
             try:
                 text = ctypes.string_at(d.data, d.size).decode("utf-8", "replace")
-                if d.kind == 3:
+                if d.kind == 8:                    # from the Edit page's bar: what, a curve, more
+                    n, cmd, c, more = text.split("\t", 3)
+                    if n == helper[0].last:        # sent again, the answer came too late
+                        return 1
+                    helper[0].last = n
+                    helper[0].q.put(("edit", cmd, [float(x) for x in c.split(",")] if c else None, more))
+                elif d.kind == 3:
                     helper[0].rows = parse_rows(text)
                 elif d.kind == 6:
                     i, gen, name = text.split("\t", 2)
@@ -1147,6 +1274,9 @@ def main():
     ui = message_window(UI_CLASS, helper[0].pid or None)      # no buttons without somebody who listens
     if ui:
         send(ui, OFF)
+    ui = message_window(EDIT_CLASS, helper[0].pid or None)
+    if ui:
+        send(ui, EDIT_OFF)
     log("end")
     os._exit(0)
 
@@ -1561,8 +1691,10 @@ BUTTONS = r'''
 --
 --   list column of the Spline panel = a Qt tree (SplineStateTreeCtrl). The buttons are its children, bottom left,
 --   above the horizontal scroll bar, and wrap onto more rows when the column gets narrower.
---   OPT.row (a colour): they take the place of Fusion's own row below the curves instead (buttons, Time, Value). That one
+--   OPT.row (a colour): they take the place of Fusion's own buttons below the curves instead, left of Time and Value. That row
 --   is only covered, never changed: without the cover everything is as before. Too many buttons: the row scrolls.
+--   At the left end of Fusion's row is a switch that hides the buttons and brings them back. Fusion's own buttons make a
+--   little room for it.
 --   A button (not the plus) can be dragged to another place; the helper saves the order and sends the new list.
 --   Fusion makes a Spline panel for each comp as soon as that comp is opened, and shows and hides it later. Each of them
 --   gets its own buttons while it is still closed, so they are simply there whenever a panel is shown.
@@ -1823,9 +1955,9 @@ local function unwatch(h)
 end
 local APP = 0x8000
 local MSG = { attach = APP + 1, status = APP + 2, answer = APP + 3, off = APP + 4, place = APP + 5, rows = APP + 6, keys = APP + 7,
-	menu = APP + 8, field = APP + 9, named = APP + 10, lost = APP + 11 }      -- the last four come from ourselves
-local OUT = { click = APP + 1, right = APP + 2, move = APP + 3, lost = APP + 4 }      -- lost: the helper has to look for panels again
-local EV = { wheel = 31, press = 2, double = 4, mouse = 5, release = 3, paint = 12, resize = 14, show = 17, child = 68, menu = 82, close = 19, override = 51, keyDown = 6, keyUp = 7 }
+	menu = APP + 8, field = APP + 9, named = APP + 10, lost = APP + 11, switch = APP + 12 }      -- the last five come from ourselves
+local OUT = { click = APP + 1, right = APP + 2, move = APP + 3, lost = APP + 4, switch = APP + 7 }      -- lost: the helper has to look for panels again
+local EV = { wheel = 31, press = 2, double = 4, mouse = 5, release = 3, paint = 12, resize = 14, moved = 13, show = 17, child = 68, menu = 82, close = 19, override = 51, keyDown = 6, keyUp = 7 }
 -- keys the name field uses: Esc, Backspace, Return, Enter, Delete, Home, End, Left, Right; with Ctrl also A C V X Y Z
 local EDIT = {}
 for _, k in ipairs{0x00, 0x03, 0x04, 0x05, 0x07, 0x10, 0x11, 0x12, 0x14} do EDIT[0x01000000 + k] = true end
@@ -1869,8 +2001,9 @@ local function home(b, parent, size)
 	setFixedSize(b.p, size, size)
 	raise(b.p)
 end
+local SW = { on = true, W = 30, X = 5, SIZE = 20, SHIFT = 14 }       -- the switch in Fusion's row: its room, place and size; how far Fusion's buttons move
 local function placeList()                                         -- all buttons that are not in Fusion's row
-	if not alive(tree) or not alive(view) or #buttons <= inRow then return end
+	if not SW.on or not alive(tree) or not alive(view) or #buttons <= inRow then return end
 	local _, _, w = geometry(tree.p)
 	local vx, vy, _, vh = geometry(view.p)
 	local n = #buttons - inRow
@@ -1901,8 +2034,101 @@ local function placeList()                                         -- all button
 	end
 end
 
--- ---------------- Fusion's own row below the curves (only with OPT.row) ----------------
+-- ---------------- Fusion's own row below the curves ----------------
+-- The switch is a child of that row. Fusion places its buttons itself, 40 px apart from x = 20 on, each time the panel gets
+-- another size. Qt tells right after each of these moves, before anything is drawn, and the button goes on by SHIFT.
+function SW.nudge(b)
+	local x, y = geometry(b.p)
+	if x == b.x then return end                                  -- that was us
+	b.own = x                                                      -- where Fusion wants it
+	b.x = x >= 20 and x + (now.shift or 0) or x
+	if b.x ~= x then move(b.p, b.x, y) end
+end
+function SW.menu()                                              -- where the first of Time, Value and their fields begins
+	local x
+	for _, c in ipairs(now.menus or {}) do
+		if alive(c) and isVisibleTo(c.p, row.p) then x = math.min(x or 1e6, (geometry(c.p))) end
+	end
+	return x
+end
+function SW.room()                                              -- as far as there is room before the Time menu
+	local right, left = 0, 1e6
+	for _, b in ipairs(now.theirs or {}) do
+		if alive(b) and isVisibleTo(b.p, row.p) and b.own >= 20 then
+			local _, _, w = geometry(b.p)
+			right = math.max(right, b.own + w)
+		end
+	end
+	left = SW.menu() or left
+	local shift = left - right >= SW.SHIFT - 4 and SW.SHIFT or 0      -- their icons have 4 px of air at each side
+	if shift == now.shift then return end
+	now.shift = shift
+	for _, b in ipairs(now.theirs or {}) do
+		if alive(b) and b.own >= 20 then
+			local _, y = geometry(b.p)
+			b.x = b.own + shift
+			move(b.p, b.x, y)
+		end
+	end
+end
+function SW.look(b) withString(SW.on and SW.lit or SW.dim or "", function(s) setStyle(b.p, s) end) end
+function SW.drop()
+	for _, b in ipairs(now.theirs or {}) do
+		unwatch(b)
+		if alive(b) and b.x ~= b.own then
+			local _, y = geometry(b.p)
+			move(b.p, b.own, y)
+		end
+	end
+	unwatch(now.switch)
+	if alive(now.switch) then hide(now.switch.p) deleteLater(now.switch.p) end
+	now.theirs, now.menus, now.switch, now.shift = nil, nil, nil, nil
+end
+function SW.make()
+	local bar = row.p
+	now.theirs, now.menus, now.shift = {}, {}, 0
+	local function child(w, list) if q.parent(w) == bar then list[#list + 1] = hold(w) end end
+	if not SW.button then
+		M.each(function(w)
+			if q.parent(w) ~= bar then return end
+			local c = M.class(w)
+			if c == (OPT.button or "Fusion::CustomButton") then SW.button = M.meta(w) elseif c == "Fusion::TimeCodeEdit" then SW.field = M.meta(w) end
+			return SW.button and SW.field
+		end)
+	end
+	M.below(bar, SW.combo, function(w) child(w, now.menus) end)
+	if SW.field then M.below(bar, SW.field, function(w) child(w, now.menus) end) end      -- in a narrow panel only this one is left
+	if SW.button then M.below(bar, SW.button, function(w) child(w, now.theirs) end) end
+	for _, b in ipairs(now.theirs) do
+		b.own = geometry(b.p)
+		b.x = b.own
+		now.theirs[id(b.p)] = b
+		watch(b.p)
+	end
+	local empty = ptr1()
+	fromUtf8(empty, "", 0)
+	local s = hold(newButton(malloc(256), empty, bar))
+	freeString(empty)
+	now.switch = s
+	setFocus(s.p, 0)
+	setAttribute(s.p, 73, true)                                    -- Qt::WA_NoMousePropagation: Fusion's row gets no clicks
+	withString("Spline Presets", function(t) setToolTip(s.p, t) end)
+	SW.look(s)
+	setFixedSize(s.p, SW.SIZE, SW.SIZE)
+	watch(s.p)
+	show(s.p)
+end
+function SW.place()
+	if not alive(row) or not alive(now.switch) then return end
+	local _, _, _, h = geometry(row.p)
+	local s, y = now.switch, ROW_LINE + math.floor((h - ROW_LINE - SW.SIZE) / 2)
+	SW.room()
+	local x = (now.shift > 0 or inRow > 0) and SW.X or 0
+	if s.x ~= x or s.y ~= y then s.x, s.y = x, y move(s.p, x, y) end
+	raise(s.p)
+end
 local function dropRow()
+	SW.drop()
 	for _, w in ipairs(wheelOver) do unwatch(w) end
 	unwatch(row)
 	if alive(cover) then hide(cover.p) deleteLater(cover.p) end
@@ -1912,13 +2138,16 @@ local function findRow()                                           -- the toolba
 	dropRow()
 	local panel = q.parent(tree.p)
 	if panel == nil then return end
-	local bar = M.each(function(w)
+	local function there(w)
 		local p = q.parent(w)
-		if p ~= nil and q.parent(p) == panel and M.class(w) == COMBO_CLASS and M.class(p) == BAR_CLASS then return p end
-	end)
+		if p ~= nil and q.parent(p) == panel and M.class(w) == COMBO_CLASS and M.class(p) == BAR_CLASS then SW.combo = M.meta(w) return p end
+	end
+	local bar = SW.combo and M.below(panel, SW.combo, there) or not SW.combo and M.each(there) or nil      -- 0.1 s, only the first time
 	if not bar then log("Fusion's own row was not found, the buttons stay in the list") return end
 	row = hold(bar)
 	watch(bar)
+	SW.make()
+	if not OPT.row then return end
 	cover = hold(newArea(malloc(256), bar))
 	content = hold(newWidget(malloc(256), nil, 0))
 	withString("VizionPresetRow", function(s) setName(cover.p, s) setName(content.p, s) end)      -- so that the look stays with these two
@@ -1942,7 +2171,7 @@ local function findRow()                                           -- the toolba
 	hide(cover.p)
 end
 local function placeRow()
-	local use = alive(row) and alive(cover) and alive(content) and isVisibleTo(row.p, q.parent(row.p))
+	local use = SW.on and alive(row) and alive(cover) and alive(content) and isVisibleTo(row.p, q.parent(row.p))
 	inRow = use and #buttons or 0
 	if not use then
 		if alive(cover) then display(cover, false) end
@@ -1950,7 +2179,7 @@ local function placeRow()
 		return
 	end
 	local step, _, _, w, h = ROW_BTN + ROW_GAP, geometry(row.p)
-	h = h - ROW_LINE
+	h, w = h - ROW_LINE, math.max(LEFT + step, (SW.menu() or w + 10) - SW.W - 10)      -- up to the Time menu: that and Value stay
 	local need = 2 * LEFT + inRow * step - ROW_GAP
 	local scrolls = need > w
 	local inside = scrolls and h - ROW_BAR or h                    -- height that is left for the buttons
@@ -1958,7 +2187,7 @@ local function placeRow()
 		cover.w, cover.h, cover.need = w, h, need
 		barAcross(cover.p, scrolls and 2 or 1)
 		setFixedSize(cover.p, w, h)
-		move(cover.p, 0, ROW_LINE)
+		move(cover.p, SW.W, ROW_LINE)
 		setFixedSize(content.p, math.max(need, w), inside)
 	end
 	for i, n in ipairs(order) do
@@ -1974,13 +2203,16 @@ end
 local function place()                                             -- never from inside an event: buttons may move to another parent
 	M.placed = (M.placed or 0) + 1                                  -- counted for the tests
 	if not alive(tree) or not alive(view) or #buttons == 0 then return end
+	if row and not alive(row) then return build() end              -- Fusion made its row anew, our things in it went with it
 	if OPT.row then
 		for _, b in ipairs(buttons) do
-			if not alive(b) then return build() end                -- Fusion made its row anew, our buttons went with it
+			if not alive(b) then return build() end
 		end
 		placeRow()
 	end
+	if not SW.on then for _, b in ipairs(buttons) do if alive(b) then display(b, false) end end end
 	placeList()
+	SW.place()
 end
 
 -- ---------------- dragging a button to another place ----------------
@@ -2161,7 +2393,7 @@ end
 function build()
 	clear()
 	if not alive(tree) then return end
-	if OPT.row and not alive(row) then findRow() end
+	if not alive(row) then findRow() end
 	local empty = ptr1()
 	fromUtf8(empty, "", 0)
 	for i, it in ipairs(items) do
@@ -2277,6 +2509,14 @@ local function tip(i, text)
 end
 local function onEvent(watched, ev)
 	local t = ffi.cast(u16p, ev)[8]
+	if now.theirs and now.theirs[id(watched)] then
+		if t == EV.moved then SW.nudge(now.theirs[id(watched)]) end
+		return
+	end
+	if now.switch and id(watched) == id(now.switch.p) then
+		if t == EV.release and isDown(watched) then U.PostMessageA(main, MSG.switch, 0, 0) end
+		return t == EV.menu
+	end
 	if t == EV.close then
 		local m = onMarker[id(watched)]
 		if m == MSG.off + 0x100 then
@@ -2305,7 +2545,7 @@ local function onEvent(watched, ev)
 		return
 	end
 	if t == EV.paint then
-		if view and id(watched) == id(view.p) or row and id(watched) == id(row.p) then later() end      -- the list may have got more or fewer rows
+		if view and id(watched) == id(view.p) or OPT.row and row and id(watched) == id(row.p) then later() end      -- the list may have got more or fewer rows
 		return
 	end
 	if t == EV.child then
@@ -2609,6 +2849,14 @@ local function onMessage(h, msg, w, l)
 			return 1
 		end
 		if d.kind == 5 then use(active()) return selectAgain(text) end
+		if d.kind == 9 then                                          -- the switch: is it on, how it looks then, and how else
+			local on, lit, dim = text:match("^(%d)\t([^\t]+)\t([^\t]+)$")
+			if on then
+				SW.on, SW.lit, SW.dim = on == "1", lit, dim
+				all(function() if alive(now.switch) then SW.look(now.switch) end end)
+			end
+			return 1
+		end
 		if d.kind == 7 then                                          -- the row's colour: go there; nothing: into the list
 			OPT.row = text ~= "" and text or nil
 			all(function() clear() dropRow() build() end)
@@ -2641,6 +2889,12 @@ local function onMessage(h, msg, w, l)
 	elseif msg == MSG.menu then use(active()) return openMenu(tonumber(w))
 	elseif msg == MSG.field then use(active()) return openField()
 	elseif msg == MSG.named then return sendName()
+	elseif msg == MSG.switch then
+		if drag then endDrag() end
+		SW.on = not SW.on
+		all(function() if alive(now.switch) then SW.look(now.switch) end place() end)
+		send(OUT.switch, SW.on and 1 or 0)
+		return 1
 	elseif msg == MSG.off then
 		dropNote()
 		all(detach)
@@ -2656,7 +2910,7 @@ local function onMessage(h, msg, w, l)
 end
 do
 	local proc = ffi.cast("VP_WNDPROC", function(h, msg, w, l)
-		if msg == 0x4A or (msg > APP and msg <= APP + 11) then
+		if msg == 0x4A or (msg > APP and msg <= APP + 12) then
 			local was = now
 			local r = guard("message " .. msg, onMessage, h, msg, w, l) or 0
 			use(was.gone and blank() or was)
@@ -2690,6 +2944,1467 @@ VizionButtons = { M = M, attach = attach, place = place, panels = function() ret
 	selectedKeys = testKeys }
 log("ready")
 return "ready"
+'''
+
+
+EDIT = r'''
+-- Spline Presets on the Edit page: a bar under the toolbar of Resolve's keyframe panel, and the icon that shows and hides it.
+-- by vizion1y - coded with Claude
+-- Runs in its own Lua state on Resolve's interface thread (INSTALL makes it). What a click does to the curves is in K below.
+jit.off()
+local M = (function()
+-- Vizion Tools: Resolve's own Qt from Lua. For a Lua state of its own on the interface thread (see INSTALL).
+--
+-- LuaJIT has room for 65536 C types per state and never frees one, so every type is parsed once here.
+jit.off()
+local ffi = require("ffi")
+local M = { ffi = ffi }
+
+-- Entry 0 of LuaJIT's callback table must never be a real callback. After a C function has called back into Lua,
+-- LuaJIT notes that function in the same table under a tiny number (lj_ccall.c). Resolve's interface thread treats such
+-- numbers as zero, so the note lands on entry 0 and the next call to it crashes (Resolve, 2026-12-25 03:12 and 03:18).
+-- This one takes entry 0 and is never called. It has to stay the first callback of this state.
+M.spare = ffi.cast("void(*)(void)", function() end)
+
+for _, d in ipairs{
+	"void* GetModuleHandleA(const char*);", "void* GetProcAddress(void*, const char*);",
+} do pcall(ffi.cdef, d) end
+local C = ffi.C
+M.C = C
+
+local TEMP = os.getenv("TEMP")
+function M.log(t)
+	local f = io.open(TEMP .. "\\VizionTools-qt.log", "a")
+	if f then f:write(os.date("%H:%M:%S "), tostring(t), "\n") f:close() end
+end
+
+-- ---------------- types, parsed once ----------------
+local T = {}
+local function typ(s) T[s] = T[s] or ffi.typeof(s) return T[s] end
+local voidp, voidpp, voidppp, u8p, intp, uptr = typ("void*"), typ("void**"), typ("void***"), typ("uint8_t*"), typ("int*"), typ("uintptr_t")
+local int2, ptr1, uptr1, ulong1 = typ("int[2]"), typ("void*[1]"), typ("uintptr_t[1]"), typ("unsigned long[1]")
+local intpp, charp = typ("int**"), typ("char*")
+local MetaFn = typ("const void*(*)(void*)")
+M.typ = typ
+
+function M.address(dll, name)
+	local m = C.GetModuleHandleA(dll)
+	if m == nil then error(dll .. " is not loaded") end
+	local p = C.GetProcAddress(m, name)
+	if p == nil then error("missing in " .. dll .. ": " .. name) end
+	return p
+end
+local function fn(dll, name, sig) return ffi.cast(typ(sig), M.address(dll, name)) end
+M.fn = fn
+local W, Q, G = "Qt5Widgets.dll", "Qt5Core.dll", "Qt5Gui.dll"
+local q = {
+	allWidgets = fn(W, "?allWidgets@QApplication@@SA?AV?$QList@PEAVQWidget@@@@XZ", "void*(*)(void*)"),
+	isVisible = fn(W, "?isVisible@QWidget@@QEBA_NXZ", "bool(*)(void*)"),
+	mapToGlobal = fn(W, "?mapToGlobal@QWidget@@QEBA?AVQPoint@@AEBV2@@Z", "void*(*)(void*, int*, const int*)"),
+	layout = fn(W, "?layout@QWidget@@QEBAPEAVQLayout@@XZ", "void*(*)(void*)"),
+	className = fn(Q, "?className@QMetaObject@@QEBAPEBDXZ", "const char*(*)(const void*)"),
+	superClass = fn(Q, "?superClass@QMetaObject@@QEBAPEBU1@XZ", "const void*(*)(const void*)"),
+	parent = fn(Q, "?parent@QObject@@QEBAPEAV1@XZ", "void*(*)(void*)"),
+	findChildren = fn(Q, "?qt_qFindChildren_helper@@YAXPEBVQObject@@AEBVQString@@AEBUQMetaObject@@PEAV?$QList@PEAX@@V?$QFlags@W4FindChildOption@Qt@@@@@Z",
+		"void(*)(void*, void*, const void*, void*, int)"),
+	fromUtf8 = fn(Q, "?fromUtf8@QString@@SA?AV1@PEBDH@Z", "void*(*)(void*, const char*, int)"),
+	dropList = fn(Q, "?dispose@QListData@@SAXPEAUData@1@@Z", "void(*)(void*)"),
+}
+M.q = q
+
+-- ---------------- looking at widgets (interface thread only) ----------------
+local zero, pt = int2(0, 0), int2()
+function M.meta(o) if o == nil then error("no object there", 2) end return ffi.cast(MetaFn, ffi.cast(voidppp, o)[0][0])(o) end
+function M.class(o) return ffi.string(q.className(M.meta(o))) end
+function M.classes(o)   -- its class and the ones it is made from, up to QWidget / QObject
+	local m, t = M.meta(o), {}
+	while m ~= nil and #t < 20 do
+		local n = ffi.string(q.className(m))
+		if n == "QWidget" or n == "QObject" then break end
+		t[#t + 1] = n
+		m = q.superClass(m)
+	end
+	return #t > 0 and table.concat(t, " < ") or "QWidget"
+end
+function M.key(p) return tostring(ffi.cast(voidp, p)):match("0x%x+") end
+function M.geo(w)   -- place on screen, size
+	if w == nil then error("no widget there", 2) end
+	q.mapToGlobal(w, pt, zero)
+	local d = ffi.cast(intpp, ffi.cast(charp, w) + 40)[0]
+	return pt[0], pt[1], d[7] - d[5] + 1, d[8] - d[6] + 1
+end
+local function through(list, f)                                   -- a QList of pointers, freed afterwards when it is only ours
+	local d, result = ffi.cast(intp, list[0]), nil
+	local arr = ffi.cast(voidpp, ffi.cast(charp, list[0]) + 16)
+	for i = d[2], d[3] - 1 do
+		result = f(arr[i])
+		if result ~= nil then break end
+	end
+	if d[0] == 1 then q.dropList(list[0]) end
+	return result
+end
+function M.each(f)                                               -- every widget there is: takes about 0.1 s in Resolve
+	local list = ptr1()
+	q.allWidgets(list)
+	return through(list, f)
+end
+local emptyList = M.address(Q, "?shared_null@QListData@@2UData@1@B")
+local noName = ptr1()
+q.fromUtf8(noName, nil, 0)                                       -- a null QString: any name
+function M.below(top, meta, f)                                   -- every widget of exactly this class below another one; Qt does the search
+	local list = ptr1(emptyList)
+	q.findChildren(top, noName, meta, list, 1)
+	return through(list, function(w) if M.meta(w) == meta then return f(w) end end)
+end
+
+return M
+end)()
+local K = (function(...)
+-- The curves of Resolve's keyframe panel on the Edit page, read and set directly: no mouse, no picture, no file.
+-- by vizion1y - coded with Claude
+--
+-- The panel keeps its curves in memory and tells the rest of Resolve about a moved handle with a Qt signal of its own,
+-- SignalCurvesPointsMoved, that carries each changed keyframe twice: as it was and as it is now. The same signal is sent here with
+-- exact numbers. Resolve does the rest as after a drag: it changes the clip and adds one step to the undo list.
+--
+-- Nothing is taken from a fixed address. Resolve's objects carry the name of their class (C++ type information), and these are
+-- looked for; places inside an object are found by what is there:
+--   UiKeyframeStandaloneCurve      the part of the panel with the graph. In it: the list of curves shown, the selection, the playhead
+--   UiKeyframeValueCurve           one curve. In it: its keyframes, one after the other
+--   UiKeyframeValueSplinePoint     one keyframe: time (timeline frames), value, handle before (x, y, set), handle after (x, y, set)
+-- Whatever isn't found or doesn't fit together ends with a message, before anything was changed.
+local M = ...
+local ffi, C, q, fn, typ = M.ffi, M.C, M.q, M.fn, M.typ
+local K = {}
+pcall(ffi.cdef, "int ReadProcessMemory(void*, const void*, void*, size_t, size_t*);")
+local kernel = ffi.load("kernel32")
+local B, Q = "BMDDavUI.dll", "Qt5Core.dll"
+local GRAPH, CURVE, KEY = "UiKeyframeStandaloneCurve", "UiKeyframeValueCurve", "UiKeyframeValueSplinePoint"
+local MOVED = "SignalCurvesPointsMoved(UiKeyframePropertyToOldNewPointPairsMap,bool)"
+local EASED = "SignalCurvesEaseTypesChanged(UiKeyframePropertyToPointVecMap,UiKeyframeSplinePointEaseType)"
+local FROM, TO = "SignalMoveActivePointsStart()", "SignalMoveActivePointsEnd()"
+local shown = fn(B, "?isVisible@UiGraphicsViewItem@BmdDavUI@@QEBA_NXZ", "bool(*)(const void*)")
+local indexOf = fn(Q, "?indexOfMethod@QMetaObject@@QEBAHPEBD@Z", "int(*)(const void*, const char*)")
+local offsetOf = fn(Q, "?methodOffset@QMetaObject@@QEBAHXZ", "int(*)(const void*)")
+local activate = fn(Q, "?activate@QMetaObject@@SAXPEAVQObject@@PEBU1@HPEAPEAX@Z", "void(*)(void*, const void*, int, void**)")
+local less = fn(Q, "??M@YA_NAEBVQString@@0@Z", "bool(*)(const void*, const void*)")
+local malloc = fn("ucrtbase.dll", "malloc", "void*(*)(size_t)")
+local voidp, voidpp, charp, uptr = typ("void*"), typ("void**"), typ("char*"), typ("uintptr_t")
+local i32p, u32p, u64p, doublep, u8p, u16p = typ("int32_t*"), typ("uint32_t*"), typ("uint64_t*"), typ("double*"), typ("uint8_t*"), typ("uint16_t*")
+local bytes, args1, args3 = typ("char[?]"), typ("void*[1]"), typ("void*[3]")
+
+local function fail(t) error({ say = t }, 0) end
+local function odd(why) K.why = why fail("This Resolve version works differently") end
+local function num(p) return tonumber(ffi.cast(uptr, p)) end
+
+-- ---------------- looking at memory: always a copy, made by Windows, so that a wrong address is an answer and not a crash
+local SELF = ffi.cast(voidp, ffi.cast("intptr_t", -1))
+local function peek(p, n)
+	if num(p) < 65536 then return end
+	local b = bytes(n)
+	if kernel.ReadProcessMemory(SELF, p, b, n, nil) ~= 0 then return b end
+end
+local function ptrAt(b, o) return ffi.cast(charp, ffi.cast(voidpp, b + o)[0]) end
+local function numAt(b, o)                                        -- a double, or nothing if it isn't an ordinary number: LuaJIT must not see those
+	local hi = ffi.cast(u32p, b + o)[1] % 0x80000000
+	if hi >= 0x7ff00000 then return end
+	return ffi.cast(doublep, b + o)[0]
+end
+local exe = num(C.GetModuleHandleA(nil))
+local exeEnd = exe
+do
+	local h = peek(ffi.cast(voidp, ffi.cast(uptr, exe)), 1024)
+	exeEnd = exe + ffi.cast(u32p, h + ffi.cast(i32p, h + 60)[0] + 80)[0]
+end
+local known = {}                                                  -- first word of an object -> { name of its class, how far inside it }
+local function classOf(p)
+	local b = peek(p, 8)
+	if not b then return end
+	local t = num(ptrAt(b, 0))
+	if t < exe or t >= exeEnd then return end
+	if known[t] == nil then
+		known[t] = false
+		local l = peek(ptrAt(b, 0) - 8, 8)
+		local at = l and num(ptrAt(l, 0))
+		local c = at and at >= exe and at < exeEnd and peek(ptrAt(l, 0), 24)
+		if c and ffi.cast(i32p, c)[0] == 1 then
+			local s = peek(ffi.cast(voidp, ffi.cast(uptr, exe + ffi.cast(u32p, c)[3] + 16)), 96)
+			s = s and ffi.string(s, 96):match("^%.%?A[UV]([%w_@]-)@@%z")
+			if s then known[t] = { s, ffi.cast(i32p, c)[1] } end
+		end
+	end
+	if known[t] then return known[t][1], known[t][2] end
+end
+local function text(p)                                            -- a QString in the memory of Resolve
+	local a = peek(p, 8)
+	local d = a and peek(ptrAt(a, 0), 24)
+	if not d then return end
+	local n, at = ffi.cast(i32p, d)[1], tonumber(ffi.cast("int64_t*", d)[2])
+	if n < 1 or n > 400 or at ~= 24 then return end
+	local s = peek(ptrAt(a, 0) + at, n * 2)
+	if not s then return end
+	s = ffi.cast(u16p, s)
+	local t = {}
+	for i = 0, n - 1 do if s[i] < 9 then return end t[i + 1] = s[i] < 127 and string.char(s[i]) or ("\\%x"):format(s[i]) end
+	return table.concat(t)
+end
+local function nodes(b, o)                                        -- a list inside a copy b: its entries, nothing if there isn't one
+	local head, size = ptrAt(b, o), tonumber(ffi.cast("int64_t*", b + o + 8)[0])
+	if size < 0 or size > 20000 then return end
+	local h = peek(head, 16)
+	if not h then return end
+	local r, p = {}, ptrAt(h, 0)
+	while p ~= head do
+		local n = #r < size and peek(p, 16)
+		if not n then return end
+		r[#r + 1] = p
+		p = ptrAt(n, 0)
+	end
+	return #r == size and ptrAt(h, 8) == (r[size] or head) and r or nil
+end
+
+-- ---------------- the graph and what is in it
+local SIZE = 0x540                                                -- that much of the graph is looked at
+-- v: the widget with the parameter list and the graph. One of its own fields points to the graph
+function K.graph(v)
+	for o = 0, 0xff8, 8 do
+		local b = peek(ffi.cast(charp, v) + o, 8)
+		if not b then break end
+		local g = ptrAt(b, 0)
+		local name, off = classOf(g)
+		if name == GRAPH and off == 0 then
+			if not M.classes(g):find(GRAPH, 1, true) then odd("graph") end
+			local m = M.meta(g)
+			for _, s in ipairs{ FROM, MOVED, TO } do if indexOf(m, s) < 0 then odd("no " .. s) end end
+			for i = 8, 64, 8 do                                      -- its part that is drawn: hidden while the panel shows lanes
+				local name, off = classOf(g + i)
+				if name == GRAPH and off == i then
+					if not shown(g + i) then fail("Click the curve view icon at the top left of this panel first") end
+					return g
+				end
+			end
+			odd("graph")
+		end
+	end
+	odd("no graph")
+end
+local STEP                                                        -- how long a keyframe is in memory: what the next one's class name tells
+local function keysOf(model)
+	local m = peek(model, 0x140)
+	if not m then return end
+	for o = 8, 0x128, 8 do
+		local a, e, c = ptrAt(m, o), ptrAt(m, o + 8), ptrAt(m, o + 16)
+		local long = tonumber(e - a)
+		if long > 0 and c >= e and long % 8 == 0 and long < 4e6 and classOf(a) == KEY then
+			local b = peek(a, long)
+			if not b then return end
+			local first, step = ffi.cast(u64p, b)[0], long
+			for s = 8, math.min(long - 8, 0x400), 8 do if ffi.cast(u64p, b + s)[0] == first then step = s break end end
+			if long % step ~= 0 then odd("keyframes") end
+			if step < long then STEP = step elseif STEP and long ~= STEP then odd("keyframe size") end
+			local keys = {}                                               -- Fusion allows parts of a frame: here the keyframe is rounded, its handles aren't
+			for i = 0, long / step - 1 do
+				local p = b + i * step
+				local l, r = ffi.cast(u8p, p)[0x28], ffi.cast(u8p, p)[0x40]
+				local k = { p = a + i * step, copy = p, hold = b, t = numAt(p, 8), v = numAt(p, 16) }
+				if step ~= 0x80 and step < long or ffi.cast(u64p, p)[0] ~= first or l > 1 or r > 1 or not k.t or not k.v then odd("keyframe") end
+				if l == 1 then k.l = { numAt(p, 0x18), numAt(p, 0x20) } if not k.l[2] or not k.l[1] then odd("handle") end end
+				if r == 1 then k.r = { numAt(p, 0x30), numAt(p, 0x38) } if not k.r[2] or not k.r[1] then odd("handle") end end
+				local before = keys[i]
+				if before and before.t > k.t or k.l and before and k.l[1] > k.t + 1.01 or k.r and k.r[1] < k.t - 1.01 then odd("order") end
+				keys[i + 1] = k
+			end
+			return keys
+		end
+	end
+end
+-- -> { g = the graph, curves = { { id =, name = QString, keys = } }, on = { [id] = { [number] = true } }, any = something is selected, now = playhead }
+function K.look(v)
+	local g = K.graph(v)
+	local b = peek(g, SIZE)
+	if not b then odd("size") end
+	local s = { g = g, curves = {}, on = {} }
+	local at
+	for o = 0x10, SIZE - 0x60, 8 do                                 -- a hash table: 1.0 (how full it may get), its list, how many
+		if ffi.cast(u64p, b + o)[0] == 0x3f800000 then
+			local l = nodes(b, o + 8)
+			local first = l and l[1] and peek(l[1], 0x20)
+			if first and text(l[1] + 0x10) and (classOf(ptrAt(first, 0x18)) or ""):find("^UiKeyframe%a+Curve$") then
+				at = o
+				for _, n in ipairs(l) do
+					local c = peek(n, 0x20)
+					local model = ptrAt(c, 0x18)
+					local id = text(n + 0x10)
+					if id and classOf(model) == CURVE then s.curves[#s.curves + 1] = { id = id, name = n + 0x10, keys = keysOf(model) or {} } end
+				end
+				break
+			end
+		end
+	end
+	if not at then fail("No curve is shown: click the curve icon of a parameter") end
+	local ids = {}
+	for _, c in ipairs(s.curves) do ids[c.id] = c end
+	-- the selection is the next table of that kind: kind (0 keyframe, 1 and 2 its handles), number, curve
+	local sel, lockedAt
+	for o = at + 0x40, math.min(at + 0x100, SIZE - 0x20), 8 do if ffi.cast(u64p, b + o)[0] == 0x3f800000 then sel, lockedAt = nodes(b, o + 8), o - 8 break end end
+	if not sel then odd("selection") end
+	-- right before it: the locked parameters, a QSet of names (a curve's name without its clip)
+	local set = lockedAt and peek(ptrAt(b, lockedAt), 40)
+	local many = set and ffi.cast(i32p, set)[5]
+	if not set or many < 0 or many > 20000 or many > 0 and ffi.cast(i32p, set)[6] ~= 24 then odd("locks") end
+	if many > 0 then
+		local size, stop, found = ffi.cast(i32p, set)[8], ptrAt(b, lockedAt), 0
+		local list = size > 0 and size < 1e5 and peek(ptrAt(set, 8), size * 8)
+		if not list then odd("locks") end
+		for i = 0, size - 1 do
+			local p = ptrAt(list, i * 8)
+			while p ~= stop do
+				local n, name = peek(p, 24), text(p + 16)
+				found = found + 1
+				if not n or not name or found > many then odd("locks") end
+				for _, c in ipairs(s.curves) do if c.id:sub(1, #name + 2) == name .. "#@" then c.locked = true end end
+				p = ptrAt(n, 0)
+			end
+		end
+		if found ~= many then odd("locks") end
+	end
+	for _, n in ipairs(sel) do
+		local e = peek(n, 0x38)
+		local id = text(n + 0x30)
+		local kind, i = ffi.cast(i32p, e)[4], ffi.cast(i32p, e)[6]
+		if not id or kind < -1 or kind > 9 or i < -1 or i > 1e6 then odd("selected keyframe") end
+		if kind == 0 and i >= 0 then
+			if ids[id] and #ids[id].keys > 0 and not ids[id].keys[i + 1] then odd("selected number") end
+			s.on[id] = s.on[id] or {}
+			s.on[id][i + 1] = true
+			s.any = true
+		end
+	end
+	-- the playhead: a frame, a part of a frame, and its place in pixels, that belong together by the graph's own scale (a QTransform)
+	local scale
+	for o = at + 0x40, SIZE - 0x50, 8 do
+		local a, d, x = numAt(b, o), numAt(b, o + 24), numAt(b, o + 32)
+		if a and d and x and a > 1e-6 and a < 1e4 and d == 1 and numAt(b, o + 8) == 0 and numAt(b, o + 16) == 0 and x ~= 0 and numAt(b, o + 40) and numAt(b, o + 64) == 1 then scale = { a, x } break end
+	end
+	if scale then
+		for o = at + 0x40, SIZE - 0x18, 8 do
+			local f, part, x = ffi.cast(i32p, b + o)[0], numAt(b, o + 8), numAt(b, o + 16)
+			if f >= 0 and part and part > -1 and part < 1 and x and x ~= 0 and math.abs(x - (f + part) * scale[1] - scale[2]) < .5 then s.now = f + part break end
+		end
+	end
+	return s
+end
+
+-- ---------------- telling Resolve
+local function zero(n) local p = ffi.cast(charp, malloc(n)) ffi.fill(p, n, 0) return p end      -- never freed: Resolve can keep it for undo (0.3 KB a keyframe)
+local function keep(key)                                          -- a keyframe of ours, as the shared pointer Resolve expects: object, counter
+	local c = zero(0x10 + STEP)
+	ffi.cast(i32p, c)[2], ffi.cast(i32p, c)[3] = 0x100000, 0x100000      -- so many owners that nobody ever is the last one
+	ffi.copy(c + 0x10, key.copy, STEP)
+	return c + 0x10, c
+end
+local function emit(g, name, args)
+	local m = M.meta(g)
+	local i = indexOf(m, name)
+	while offsetOf(m) > i do m = q.superClass(m) end
+	activate(g, m, i - offsetOf(m), args)
+end
+local function put(p, h, o) ffi.cast(doublep, p + o)[0], ffi.cast(doublep, p + o)[1] = h[1], h[2] ffi.cast(u8p, p + o)[16] = 1 end
+-- jobs: { { curve =, set = { [number] = { l = {x, y}, r = {x, y} } } } }: all of it is one step in the undo list
+local function speedy(c) return c.id:find("#@Retime", 1, true) ~= nil end
+local function mapOf(jobs, single)                                 -- single: only the keyframes as they are, not old and new
+	table.sort(jobs, function(a, b) return less(a.curve.name, b.curve.name) end)
+	local head, last = zero(0x40), nil                             -- a std::map: head entry, then one entry a curve, each the next one's parent
+	local h = ffi.cast(voidpp, head)
+	h[0], h[1], h[2] = head, head, head
+	head[0x18], head[0x19] = 1, 1
+	for _, j in ipairs(jobs) do
+		local list = {}
+		for i in pairs(j.set) do list[#list + 1] = i end
+		table.sort(list)
+		local size = single and 16 or 32
+		local pairs_ = zero(#list * size)
+		for n, i in ipairs(list) do
+			local e = ffi.cast(voidpp, pairs_ + (n - 1) * size)
+			e[0], e[1] = keep(j.curve.keys[i])
+			if not single then
+				local new, count = keep(j.curve.keys[i])
+				if j.set[i].l then put(new, j.set[i].l, 0x18) end
+				if j.set[i].r then put(new, j.set[i].r, 0x30) end
+				e[2], e[3] = new, count
+			end
+		end
+		local node = zero(0x40)
+		local n = ffi.cast(voidpp, node)
+		n[0], n[1], n[2] = head, last or head, head
+		node[0x18] = 1
+		n[4] = ffi.cast(voidpp, j.curve.name)[0]
+		n[5], n[6], n[7] = pairs_, pairs_ + #list * size, pairs_ + #list * size
+		if last then ffi.cast(voidpp, last)[2] = node else h[0], h[1] = node, node end
+		h[2], last = node, node
+	end
+	local map = zero(16)
+	ffi.cast(voidpp, map)[0] = head
+	ffi.cast(u64p, map)[1] = #jobs
+	return map
+end
+-- Resolve plays a speed curve as straight lines, whatever its handles say, until one of its keyframes got an ease (or the project was
+-- opened again). So these get Resolve's own ease first, in the same undo step, and then the handles that were asked for.
+local function send(g, jobs)
+	local speed = {}
+	for _, j in ipairs(jobs) do if speedy(j.curve) then speed[#speed + 1] = j end end
+	local map, first = mapOf(jobs), #speed > 0 and mapOf(speed, true)
+	emit(g, FROM, args1())
+	local ok, err = true, nil
+	if first then
+		local kind = zero(8)
+		ffi.cast("int*", kind)[0] = 1                                 -- ease in
+		ok, err = pcall(emit, g, EASED, args3(nil, first, kind))
+	end
+	if ok then ok, err = pcall(emit, g, MOVED, args3(nil, map, zero(8))) end      -- false: handles, not keyframes
+	emit(g, TO, args1())
+	if not ok then error(err, 0) end
+end
+
+-- ---------------- presets
+-- the stretches a click means, as numbers of their first keyframe: between selected keyframes; a single one: the stretch after it
+-- (the last one: before it); nothing selected: the one at the playhead
+local function stretches(s, c)
+	local r, k, n, only = {}, c.keys, 0, nil
+	if #k < 2 then return r end
+	if s.any then
+		local on = s.on[c.id] or {}
+		for i in pairs(on) do n, only = n + 1, i end
+		if n == 1 then r[1] = only < #k and only or only - 1
+		else for i = 1, #k - 1 do if on[i] and on[i + 1] then r[#r + 1] = i end end end
+	elseif s.now then
+		for i = 1, #k - 1 do if k[i].t <= s.now and (s.now < k[i + 1].t or i == #k - 1 and s.now <= k[i + 1].t) then r[1] = i end end
+	end
+	return r
+end
+-- which curves a click may change. Speed only on purpose: its own keyframes are selected, or no other curve with keyframes is shown
+local function allowed(s)
+	local other = false
+	if not s.any then for _, c in ipairs(s.curves) do if not speedy(c) and #c.keys > 1 then other = true end end end
+	return function(c) return not speedy(c) or not other and c.id:find("#@Retime Frame#@", 1, true) ~= nil end
+end
+local function none(s, flat, speed, locked)
+	if not s.any and not s.now then odd("playhead") end
+	fail(locked and "These keyframes are locked" or flat and "These keyframes have the same value" or speed and "Select the speed keyframes first" or s.any and "Select two neighbouring keyframes" or "Put the playhead between two keyframes, or select them")
+end
+-- p: x1, y1, x2, y2 -> how many stretches, on how many curves, and what check() needs
+function K.apply(v, p)
+	if p[1] == p[2] and p[3] == p[4] then p = { 1 / 3, 1 / 3, 2 / 3, 2 / 3 } end      -- straight: the same line, with handles that can be seen
+	local s = K.look(v)
+	local jobs, n, flat, speed, locked, usable = {}, 0, false, false, false, allowed(s)
+	for _, c in ipairs(s.curves) do
+		local set = {}
+		for _, i in ipairs(stretches(s, c)) do
+			local a, b = c.keys[i], c.keys[i + 1]
+			local w, h = b.t - a.t, b.v - a.v
+			if not usable(c) then speed = true
+			elseif c.locked then locked = true
+			elseif h == 0 or w < 1e-6 then flat = true
+			else
+				set[i], set[i + 1] = set[i] or {}, set[i + 1] or {}
+				set[i].r = { a.t + w * p[1], a.v + h * p[2] }
+				set[i + 1].l = { a.t + w * p[3], a.v + h * p[4] }
+				n = n + 1
+			end
+		end
+		if next(set) then jobs[#jobs + 1] = { curve = c, set = set } end
+	end
+	if n == 0 then none(s, flat, speed, locked) end
+	send(s.g, jobs)
+	return n, #jobs, jobs
+end
+-- after a change: "good", "same" (nothing happened) or "bad" (something else than asked for)
+function K.check(v, jobs)
+	local by, changed, wrong = {}, false, false
+	for _, c in ipairs(K.look(v).curves) do by[c.id] = c.keys end
+	local function same(a, b, size) return a == nil and b == nil or a ~= nil and b ~= nil and math.abs(a[1] - b[1]) < 1e-4 and math.abs(a[2] - b[2]) <= 1e-6 * size end
+	for _, j in ipairs(jobs) do
+		local old, new, size = j.curve.keys, by[j.curve.id], 1
+		if not new or #new ~= #old then return "bad" end
+		for _, k in ipairs(old) do size = math.max(size, math.abs(k.v)) for _, h in pairs{ k.l or 0, k.r or 0 } do if h ~= 0 then size = math.max(size, math.abs(h[2])) end end end
+		for i, k in ipairs(old) do
+			local want, now = j.set[i] or {}, new[i]
+			if math.abs(k.t - now.t) > 1e-6 or math.abs(k.v - now.v) > 1e-6 * size then changed, wrong = true, true end
+			if not same(k.l, now.l, size) or not same(k.r, now.r, size) then changed = true end
+			if not same(want.l or k.l, now.l, size) or not same(want.r or k.r, now.r, size) then wrong = true end
+		end
+	end
+	return not wrong and "good" or changed and "bad" or "same"
+end
+-- the curve of the stretch a click would change; with several, the first one that isn't flat
+function K.read(v)
+	local s = K.look(v)
+	local flat, speed, locked, usable = false, false, false, allowed(s)
+	for _, c in ipairs(s.curves) do
+		for _, i in ipairs(stretches(s, c)) do
+			local a, b = c.keys[i], c.keys[i + 1]
+			local w, h = b.t - a.t, b.v - a.v
+			if not usable(c) then speed = true
+			elseif h == 0 or w < 1e-6 then flat = true
+			else
+				local r, l = a.r or { a.t, a.v }, b.l or { b.t, b.v }
+				return { (r[1] - a.t) / w, (r[2] - a.v) / h, (l[1] - a.t) / w, (l[2] - a.v) / h }
+			end
+		end
+	end
+	none(s, flat, speed, locked)
+end
+return K
+end)(M)
+local ffi, C, q, fn, typ = M.ffi, M.C, M.q, M.fn, M.typ
+local CLASS = "VizionEditPresetsUi"
+local function log(t) M.log("edit presets: " .. tostring(t)) end
+local errors = 0
+local function guard(what, f, ...)
+	local ok, r = pcall(f, ...)
+	if ok then return r end
+	errors = errors + 1
+	if errors <= 20 then log("ERROR in " .. what .. ": " .. tostring(r)) end
+end
+
+-- ================================================================== Windows and Qt functions, declared once
+for _, d in ipairs{
+	"typedef intptr_t (*VE_WNDPROC)(void*, unsigned int, uintptr_t, intptr_t);",
+	"typedef struct { unsigned int style; VE_WNDPROC proc; int a, b; void* instance; void* icon; void* cursor; void* brush; const char* menu; const char* name; } VE_WNDCLASS;",
+	"unsigned short RegisterClassA(const VE_WNDCLASS*);", "int UnregisterClassA(const char*, void*);",
+	"void* CreateWindowExA(unsigned long, const char*, const char*, unsigned long, int, int, int, int, void*, void*, void*, void*);",
+	"intptr_t DefWindowProcA(void*, unsigned int, uintptr_t, intptr_t);", "int PostMessageA(void*, unsigned int, uintptr_t, intptr_t);",
+	"intptr_t SendMessageA(void*, unsigned int, uintptr_t, intptr_t);",
+	"void* FindWindowExA(void*, void*, const char*, const char*);",
+	"uintptr_t SetTimer(void*, uintptr_t, unsigned int, void*);", "int KillTimer(void*, uintptr_t);", "short GetAsyncKeyState(int);",
+	"void* FindFirstFileA(const char*, void*);", "int FindNextFileA(void*, void*);", "int FindClose(void*);",
+	"int CreateDirectoryA(const char*, void*);",
+	"typedef struct { uintptr_t kind; unsigned long size; const char* data; } VE_COPYDATA;",
+	"intptr_t SendMessageTimeoutA(void*, unsigned int, uintptr_t, intptr_t, unsigned int, unsigned int, uintptr_t*);",
+} do pcall(ffi.cdef, d) end
+local U, kernel = ffi.load("user32"), ffi.load("kernel32")
+local W, Q, G = "Qt5Widgets.dll", "Qt5Core.dll", "Qt5Gui.dll"
+local newObject = fn(Q, "??0QObject@@QEAA@PEAV0@@Z", "void*(*)(void*, void*)")
+local installFilter = fn(Q, "?installEventFilter@QObject@@QEAAXPEAV1@@Z", "void(*)(void*, void*)")
+local removeFilter = fn(Q, "?removeEventFilter@QObject@@QEAAXPEAV1@@Z", "void(*)(void*, void*)")
+local deleteLater = fn(Q, "?deleteLater@QObject@@QEAAXXZ", "void(*)(void*)")
+local weak = fn(Q, "?getAndRef@ExternalRefCountData@QtSharedPointer@@SAPEAU12@PEBVQObject@@@Z", "int*(*)(void*)")
+local freeString = fn(Q, "??1QString@@QEAA@XZ", "void(*)(void*)")
+local objectName = fn(Q, "?objectName@QObject@@QEBA?AVQString@@XZ", "void*(*)(void*, void*)")
+local setName = fn(Q, "?setObjectName@QObject@@QEAAXAEBVQString@@@Z", "void(*)(void*, void*)")
+local sendEvent = fn(Q, "?sendEvent@QCoreApplication@@SA_NPEAVQObject@@PEAVQEvent@@@Z", "bool(*)(void*, void*)")
+local newButton = fn(W, "??0QPushButton@@QEAA@AEBVQString@@PEAVQWidget@@@Z", "void*(*)(void*, void*, void*)")
+local newLabel = fn(W, "??0QLabel@@QEAA@PEAVQWidget@@V?$QFlags@W4WindowType@Qt@@@@@Z", "void*(*)(void*, void*, int)")
+local setText = fn(W, "?setText@QLabel@@QEAAXAEBVQString@@@Z", "void(*)(void*, void*)")
+local newWidget = fn(W, "??0QWidget@@QEAA@PEAV0@V?$QFlags@W4WindowType@Qt@@@@@Z", "void*(*)(void*, void*, int)")
+local setStyle = fn(W, "?setStyleSheet@QWidget@@QEAAXAEBVQString@@@Z", "void(*)(void*, void*)")
+local setToolTip = fn(W, "?setToolTip@QWidget@@QEAAXAEBVQString@@@Z", "void(*)(void*, void*)")
+local setFocus = fn(W, "?setFocusPolicy@QWidget@@QEAAXW4FocusPolicy@Qt@@@Z", "void(*)(void*, int)")
+local setAttribute = fn(W, "?setAttribute@QWidget@@QEAAXW4WidgetAttribute@Qt@@_N@Z", "void(*)(void*, int, bool)")
+local setFixedSize = fn(W, "?setFixedSize@QWidget@@QEAAXHH@Z", "void(*)(void*, int, int)")
+local move = fn(W, "?move@QWidget@@QEAAXHH@Z", "void(*)(void*, int, int)")
+local show = fn(W, "?show@QWidget@@QEAAXXZ", "void(*)(void*)")
+local hide = fn(W, "?hide@QWidget@@QEAAXXZ", "void(*)(void*)")
+local posted = fn(Q, "?sendPostedEvents@QCoreApplication@@SAXPEAVQObject@@H@Z", "void(*)(void*, int)")
+local raise = fn(W, "?raise@QWidget@@QEAAXXZ", "void(*)(void*)")
+local sliderValue, sliderMax = fn(W, "?value@QAbstractSlider@@QEBAHXZ", "int(*)(const void*)"), fn(W, "?maximum@QAbstractSlider@@QEBAHXZ", "int(*)(const void*)")
+local sliderSet = fn(W, "?setValue@QAbstractSlider@@QEAAXH@Z", "void(*)(void*, int)")
+local newArea = fn(W, "??0QScrollArea@@QEAA@PEAVQWidget@@@Z", "void*(*)(void*, void*)")
+local setContent = fn(W, "?setWidget@QScrollArea@@QEAAXPEAVQWidget@@@Z", "void(*)(void*, void*)")
+local setFrame = fn(W, "?setFrameShape@QFrame@@QEAAXW4Shape@1@@Z", "void(*)(void*, int)")
+local scrollBar = fn(W, "?horizontalScrollBar@QAbstractScrollArea@@QEBAPEAVQScrollBar@@XZ", "void*(*)(void*)")
+local barAcross = fn(W, "?setHorizontalScrollBarPolicy@QAbstractScrollArea@@QEAAXW4ScrollBarPolicy@Qt@@@Z", "void(*)(void*, int)")
+local barDown = fn(W, "?setVerticalScrollBarPolicy@QAbstractScrollArea@@QEAAXW4ScrollBarPolicy@Qt@@@Z", "void(*)(void*, int)")
+local viewportOf = fn(W, "?viewport@QAbstractScrollArea@@QEBAPEAVQWidget@@XZ", "void*(*)(void*)")
+local scrollStep = fn(W, "?setSingleStep@QAbstractSlider@@QEAAXH@Z", "void(*)(void*, int)")
+local setFixedHeight = fn(W, "?setFixedHeight@QWidget@@QEAAXH@Z", "void(*)(void*, int)")
+local layoutOf = fn(W, "?layout@QWidget@@QEBAPEAVQLayout@@XZ", "void*(*)(const void*)")
+local placeOf = fn(W, "?indexOf@QLayout@@UEBAHPEAVQWidget@@@Z", "int(*)(const void*, void*)")
+local insertInto = fn(W, "?insertWidget@QBoxLayout@@QEAAXHPEAVQWidget@@HV?$QFlags@W4AlignmentFlag@Qt@@@@@Z", "void(*)(void*, int, void*, int, int)")
+local paletteOf = fn(W, "?palette@QWidget@@QEBAAEBVQPalette@@XZ", "void*(*)(const void*)")
+local colourIn = fn(G, "?color@QPalette@@QEBAAEBVQColor@@W4ColorGroup@1@W4ColorRole@1@@Z", "uint16_t*(*)(const void*, int, int)")
+local setDown = fn(W, "?setDown@QAbstractButton@@QEAAX_N@Z", "void(*)(void*, bool)")
+local i64p = typ("int64_t*")
+local actionsOf = fn(W, "?actions@QWidget@@QEBA?AV?$QList@PEAVQAction@@@@XZ", "void*(*)(const void*, void*)")
+local menuOf = fn(W, "?menu@QAction@@QEBAPEAVQMenu@@XZ", "void*(*)(const void*)")
+local activate = fn(W, "?activate@QAction@@QEAAXW4ActionEvent@1@@Z", "void(*)(void*, int)")
+local connect = fn(Q, "?connect@QObject@@SA?AVConnection@QMetaObject@@PEBV1@PEBD01W4ConnectionType@Qt@@@Z", "void*(*)(void*, const void*, const char*, const void*, const char*, int)")
+local connected = fn(Q, "??1Connection@QMetaObject@@QEAA@XZ", "void(*)(void*)")
+local malloc = fn("ucrtbase.dll", "malloc", "void*(*)(size_t)")   -- Qt frees its objects itself
+local ptr1 = typ("void*[1]")
+local u32p = typ("uint32_t*")
+local voidp, voidpp, uptr, charp, intpp, i32p, u16p = typ("void*"), typ("void**"), typ("uintptr_t"), typ("char*"), typ("int**"), typ("int32_t*"), typ("uint16_t*")
+local function id(p) return tonumber(ffi.cast(uptr, p)) end
+local function hold(p) return { p = p, ref = weak(p) } end        -- Qt's own weak reference: tells whether an object still exists
+local function alive(h) return h ~= nil and h.ref[1] ~= 0 end
+local function withString(s, f) local t = ptr1() q.fromUtf8(t, s, #s) f(t) freeString(t) end
+local function read(s)                                            -- a QString as text, freed
+	local n, at, t = ffi.cast(i32p, s[0])[1], ffi.cast(u16p, ffi.cast(charp, s[0]) + tonumber(ffi.cast("int64_t*", s[0])[2])), {}
+	for i = 0, math.min(n, 100) - 1 do t[i + 1] = at[i] < 128 and string.char(at[i]) or "?" end
+	freeString(s)
+	return table.concat(t)
+end
+local function nameOf(o) local s = ptr1() objectName(o, s) return read(s) end
+local function geometry(w)                                       -- place inside its parent, size
+	local d = ffi.cast(intpp, ffi.cast(charp, w) + 40)[0]
+	return d[5], d[6], d[7] - d[5] + 1, d[8] - d[6] + 1
+end
+
+-- ================================================================== the presets, the same list as in Spline Presets (only read)
+local FOLDER, ICONS, loadPresets, curveText, curveIcon, toolIcon
+do
+local BUILTIN = {
+	{ "Linear",      { 0.00, 0.00, 1.00, 1.00 } },
+	{ "Ease in",     { 0.50, 0.00, 0.90, 0.60 } },
+	{ "Ease out",    { 0.10, 0.40, 0.50, 1.00 } },
+	{ "Ease in-out", { 0.65, 0.00, 0.35, 1.00 } },
+	{ "Expo out",    { 0.16, 1.00, 0.30, 1.00 } },
+	{ "Snap",        { 0.87, 0.00, 0.13, 1.00 } },
+	{ "Overshoot",   { 0.34, 1.30, 0.64, 1.00 } },
+}
+-- the folder of the presets. Files are opened by names in the PC's own alphabet, and Qt wants another one for its pictures: with
+-- a user name in other letters both take Windows' short form of the path, which has none of them
+do
+	for _, d in ipairs{ "unsigned long GetEnvironmentVariableW(const uint16_t*, uint16_t*, unsigned long);", "unsigned long GetShortPathNameW(const uint16_t*, uint16_t*, unsigned long);" } do pcall(ffi.cdef, d) end
+	local name, long, short = ffi.new("uint16_t[8]", 65, 80, 80, 68, 65, 84, 65, 0), ffi.new("uint16_t[1024]"), ffi.new("uint16_t[1024]")      -- APPDATA
+	local n = kernel.GetEnvironmentVariableW(name, long, 1024)
+	local function plain(t, n)
+		local r = {}
+		for i = 0, n - 1 do if t[i] > 126 then return end r[i + 1] = string.char(t[i]) end
+		return n > 0 and n < 1024 and table.concat(r) or nil
+	end
+	FOLDER = (plain(long, n) or plain(short, tonumber(kernel.GetShortPathNameW(long, short, 1024))) or os.getenv("APPDATA") or "") .. "\\vizion1y-curvepresets\\"
+end
+local MAX_SHOWN = 100
+
+local function jsonDecode(str)
+	local pos = 1
+	local function ws() pos = str:find("%S", pos) or (#str + 1) end
+	local value
+	local function text()
+		local out, i = {}, pos + 1
+		while true do
+			local c = str:sub(i, i)
+			if c == "" then error("json: open string") end
+			if c == '"' then pos = i + 1; return table.concat(out) end
+			if c == "\\" then
+				local n = str:sub(i + 1, i + 1)
+				if n == "u" then
+					local cp = tonumber(str:sub(i + 2, i + 5), 16) or 63
+					if cp < 0x80 then out[#out + 1] = string.char(cp)
+					elseif cp < 0x800 then out[#out + 1] = string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64)
+					else out[#out + 1] = string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64) end
+					i = i + 6
+				else
+					out[#out + 1] = ({ b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" })[n] or n
+					i = i + 2
+				end
+			else
+				out[#out + 1] = c; i = i + 1
+			end
+		end
+	end
+	function value()
+		ws()
+		local c = str:sub(pos, pos)
+		if c == "{" then
+			local o = {}
+			pos = pos + 1; ws()
+			if str:sub(pos, pos) == "}" then pos = pos + 1; return o end
+			while true do
+				ws()
+				local k = text()
+				ws(); pos = pos + 1                      -- the colon
+				o[k] = value()
+				ws()
+				local d = str:sub(pos, pos); pos = pos + 1
+				if d == "}" then return o elseif d ~= "," then error("json: object") end
+			end
+		elseif c == "[" then
+			local a = {}
+			pos = pos + 1; ws()
+			if str:sub(pos, pos) == "]" then pos = pos + 1; return a end
+			while true do
+				a[#a + 1] = value()
+				ws()
+				local d = str:sub(pos, pos); pos = pos + 1
+				if d == "]" then return a elseif d ~= "," then error("json: array") end
+			end
+		elseif c == '"' then
+			return text()
+		else
+			local lit = str:match("^[%w%.%+%-]+", pos)
+			if not lit then error("json: value") end
+			pos = pos + #lit
+			if lit == "true" then return true elseif lit == "false" then return false elseif lit == "null" then return nil end
+			return tonumber(lit) or error("json: number")
+		end
+	end
+	return value()
+end
+
+
+local function clean(c)                                     -- four numbers, x inside 0..1, y within reason, 3 decimals
+	if type(c) ~= "table" or #c ~= 4 then return nil end
+	local r = {}
+	for i = 1, 4 do
+		local v = c[i]
+		if type(v) ~= "number" or v ~= v or math.abs(v) > 10 then return nil end
+		r[i] = math.floor(v * 1000 + 0.5) / 1000
+	end
+	if r[1] < 0 or r[1] > 1 or r[3] < 0 or r[3] > 1 then return nil end
+	return r
+end
+local function near(a, b, d)
+	for i = 1, 4 do if math.abs(a[i] - b[i]) > d + 1e-9 then return false end end
+	return true
+end
+local function has(list, c, d)
+	for i, p in ipairs(list) do if near(p.curve or p, c, d) then return i end end
+end
+local function inverse(c) return { 1 - c[3], 1 - c[4], 1 - c[1], 1 - c[2] } end
+function curveText(c) return string.format("%.2f, %.2f, %.2f, %.2f", c[1], c[2], c[3], c[4]) end
+
+local function readPresets(path)
+	local f = io.open(path, "rb")
+	if not f then return nil end
+	local s = f:read("*a")
+	f:close()
+	if #s > 1000000 then return nil end
+	local ok, j = pcall(jsonDecode, (s:gsub("^\239\187\191", "")))
+	if ok and type(j) == "table" and j.version == 1 and type(j.presets) == "table" then return j end
+end
+local function presetFiles()                                -- the other .json files beside presets.json, by name
+	local out, data = {}, ffi.new("uint8_t[600]")                  -- WIN32_FIND_DATAA: attributes at 0, name at 44
+	local h = kernel.FindFirstFileA(FOLDER .. "*.json", data)
+	if h == ffi.cast("void*", -1) then return out end
+	repeat
+		local name = ffi.string(data + 44)
+		if bit.band(data[0], 16) == 0 and name:lower() ~= "presets.json" then out[#out + 1] = name end
+	until kernel.FindNextFileA(h, data) == 0
+	kernel.FindClose(h)
+	table.sort(out, function(a, b) return a:lower() < b:lower() end)
+	return out
+end
+-- the same list in the same order as the buttons in Fusion show it
+function loadPresets()
+	local j = readPresets(FOLDER .. "presets.json") or { presets = {} }
+	local own, at = {}, {}
+	for n, p in ipairs(j.presets) do
+		local c = type(p) == "table" and clean(p.curve)
+		if c and #own < MAX_SHOWN then
+			local i = has(own, c, 0.0005)
+			if not i then
+				own[#own + 1] = { curve = c, name = type(p.name) == "string" and p.name ~= "" and p.name or curveText(c), own = true, named = type(p.name) == "string" and p.name or "" }
+				i = #own
+			end
+			at[n - 1] = own[i]
+		end
+	end
+	local hidden = {}
+	for _, h in ipairs(type(j.hidden) == "table" and j.hidden or {}) do hidden[#hidden + 1] = clean(h) end
+	local first = {}
+	for i, b in ipairs(BUILTIN) do first[i] = { name = b[1], curve = b[2] } at[b[1]] = first[i] end
+	for _, name in ipairs(presetFiles()) do
+		for _, p in ipairs((readPresets(FOLDER .. name) or { presets = {} }).presets) do
+			local c = type(p) == "table" and clean(p.curve)
+			if c and #own < MAX_SHOWN and not has(own, c, 0.005) and not has(first, c, 0.005) and not has(hidden, c, 0.005) then
+				own[#own + 1] = { curve = c, name = type(p.name) == "string" and p.name ~= "" and p.name or curveText(c), own = true, named = type(p.name) == "string" and p.name or "" }
+			end
+		end
+	end
+	local seq, used = {}, {}
+	local function put(p, where)
+		if not p or used[p] then return end
+		used[p] = true
+		table.insert(seq, where or #seq + 1, p)
+	end
+	for _, x in ipairs(type(j.order) == "table" and j.order or {}) do
+		if type(x) == "table" then
+			local c = clean(x)
+			local i = c and has(own, c, 0.0005)
+			put(i and own[i])
+		else
+			put(at[x])
+		end
+	end
+	for i, p in ipairs(first) do put(p, math.min(i, #seq + 1)) end
+	for _, p in ipairs(own) do put(p) end
+	return seq
+end
+
+
+ICONS = FOLDER .. "icons\\"
+local function path(c)
+	local lo, hi = 0, 1
+	for i = 1, 59 do
+		local t = i / 60
+		local s = 1 - t
+		local y = 3 * s * s * t * c[2] + 3 * s * t * t * c[4] + t * t * t
+		lo, hi = math.min(lo, y), math.max(hi, y)
+	end
+	local a, f, off = math.max(lo, -0.3), 1, 0
+	if lo < -0.3 or hi > 1.3 then f = (math.min(hi, 1.3) - a) / (hi - lo) off = a - lo * f end
+	local function pt(x, y) return string.format("%.2f %.2f", 6 + x * 16, 22 - (off + y * f) * 16) end
+	return "M" .. pt(0, 0) .. "C" .. pt(c[1], c[2]) .. " " .. pt(c[3], c[4]) .. " " .. pt(1, 1)
+end
+
+local function svg(name, body, size)
+	local f = io.open(ICONS .. name, "rb")
+	if f then f:close() else
+		kernel.CreateDirectoryA(FOLDER, nil) kernel.CreateDirectoryA(ICONS, nil)
+		f = io.open(ICONS .. name, "wb")
+		if not f then return "" end
+		f:write(('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">'):format(size, size, size, size), body, "</svg>")
+		f:close()
+	end
+	return ((ICONS .. name):gsub("\\", "/"))
+end
+function curveIcon(c, colour)
+	if not c then return svg("edit-plus-" .. colour:sub(2) .. ".svg", '<path d="M14 9V19M9 14H19" fill="none" stroke="' .. colour .. '" stroke-width="1.3" stroke-linecap="round"/>', 28) end
+	local name = string.format("edit-%s-%d_%d_%d_%d.svg", colour:sub(2), c[1] * 1000, c[2] * 1000, c[3] * 1000, c[4] * 1000)
+	return svg(name, '<path d="' .. path(c) .. '" fill="none" stroke="' .. colour .. '" stroke-width="1.6" stroke-linecap="round"/>', 28)
+end
+function toolIcon(colour)                                   -- a set of curves
+	return svg("edit-tool-b-" .. colour:sub(2) .. ".svg", ([[<rect x="1.5" y="1.5" width="7" height="7" rx="1" fill="none" stroke="@" stroke-width="1"/><rect x="11.5" y="1.5" width="7" height="7" rx="1" fill="none" stroke="@" stroke-width="1"/><rect x="1.5" y="11.5" width="7" height="7" rx="1" fill="none" stroke="@" stroke-width="1"/><rect x="11.5" y="11.5" width="7" height="7" rx="1" fill="none" stroke="@" stroke-width="1"/><path d="M3.3 6.8L6.8 3.3" fill="none" stroke="@" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.3 6.8C16 6.8 16.8 6 16.8 3.3" fill="none" stroke="@" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.3 16.8C3.3 14 4 13.3 6.8 13.3" fill="none" stroke="@" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.3 16.8C15.8 16.8 14.3 13.3 16.8 13.3" fill="none" stroke="@" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>]]):gsub("@", colour), 20)
+end
+end
+
+-- ================================================================== the keyframe panel
+local MAIN = { "UiKeyframeEditorWidget", "UiKeyframeStandaloneTray", "UiKeyframeEditorDialog" }      -- the last: the undocked panel's window
+local main, filter                                                -- our message window, our event filter object
+local bars = {}                                                   -- the toolbars: { bar =, icon = } (weak)
+local on = {}                                                     -- address of a watched widget -> what its events do
+local strip                                                       -- the bar with the presets: { p =, area =, inside =, across =, buttons =, status = }
+local presets = {}
+local APP = 0x8000
+local MSG = { off = APP + 1, toggle = APP + 2, apply = APP + 3, close = APP + 4, state = APP + 5, look = APP + 6, tell = APP + 7, menu = APP + 8, field = APP + 9, named = APP + 10 }
+local LAST = APP + 10
+
+local function watch(p, f) on[id(p)] = f installFilter(p, filter) end
+local function unwatch(h) if h then on[id(h.p)] = nil if alive(h) then removeFilter(h.p, filter) end end end
+local function inside(w, top) while w ~= nil do if w == top then return true end w = q.parent(w) end return false end
+local open = {}                                                   -- what panel() found last
+local function panel()                                            -- the keyframe panel's part with the list and the graph, if it is open
+	if alive(open.v) and q.isVisible(open.v.p) then return open.v.p end
+	local e, all = {}, {}
+	M.each(function(w)
+		if q.isVisible(w) then
+			local c = M.class(w)
+			if c == MAIN[1] or c == MAIN[3] then e[#e + 1] = w elseif c == MAIN[2] then all[#all + 1] = w end
+		end
+	end)
+	for _, v in ipairs(all) do for _, w in ipairs(e) do if inside(v, w) then open.v = hold(v) return v end end end
+end
+
+-- ================================================================== the bar
+-- Its colours are the toolbar's own, asked from Resolve, so it is grey or blue like the rest.
+local SIZE, GAP, EDGE, LOW, HIGH = 26, 2, 5, 30, 35                 -- a button, between two, at the ends; height of the bar without and with its scroll bar
+local look = {}                                                   -- the colours: back, text, line; and made from them: over, down
+local function hex(c) return ("#%02x%02x%02x"):format(c[1], c[2], c[3]) end
+local function lighter(c, n) return { math.min(255, c[1] + n), math.min(255, c[2] + n), math.min(255, c[3] + n) } end
+local function readLook(toolbar)                                  -- -> true when a colour is another one than before
+	local function colour(w, role) local c = colourIn(paletteOf(w), 0, role) return { bit.rshift(c[3], 8), bit.rshift(c[4], 8), bit.rshift(c[5], 8) } end      -- QColor: 16 bits each
+	local back, text, line = colour(toolbar, 10), colour(toolbar, 0), { 9, 9, 9 }                             -- QPalette's Window and WindowText
+	M.below(toolbar, M.meta(toolbar), function(w) if nameOf(w) == "frameTopBarSeperator3_3" then line = colour(w, 10) end end)
+	local new = { back = hex(back), text = hex(text), line = hex(line), over = hex(lighter(back, 16)), down = hex(lighter(back, 28)), handle = hex(lighter(back, 60)), bright = hex(lighter(text, 85)) }
+	new.key = table.concat({ new.back, new.text, new.line }, " ")
+	if new.key == look.key then return false end
+	look = new
+	log("colours: " .. new.key)
+	return true
+end
+local function sheet(w, css, ...) css = select("#", ...) > 0 and css:format(...) or css withString(css, function(s) setStyle(w, s) end) end
+local function buttonLook(b, c, busy)                             -- flat like Resolve's own: only the curve, brighter under the mouse
+	local rest, over = curveIcon(c, busy and "#ffffff" or look.text), curveIcon(c, busy and "#ffffff" or look.bright)
+	sheet(b.p, 'QPushButton{background-color:%s;background-image:url("%s");background-position:center;background-repeat:no-repeat;border:0;border-radius:3px;padding:0;margin:0;min-width:0;min-height:0}'
+		.. 'QPushButton:hover{background-color:%s;background-image:url("%s")}QPushButton:pressed{background-color:%s}',
+		busy and look.down or "transparent", rest, look.over, over, look.down)
+end
+local shownFile = ICONS .. "edit-bar.txt"                         -- remembers whether the bar was open
+local function wanted()
+	local f = io.open(shownFile, "rb")
+	local t = f and f:read(1)
+	if f then f:close() end
+	return t ~= "0"
+end
+local function remember(open)
+	kernel.CreateDirectoryA(FOLDER, nil) kernel.CreateDirectoryA(ICONS, nil)
+	local f = io.open(shownFile, "wb")
+	if f then f:write(open and "1" or "0") f:close() end
+end
+local function say(text, good)                                    -- at the right end, for a few seconds; nothing when it just worked
+	if not strip or not alive(strip.status) then return end
+	strip.said = text
+	U.KillTimer(main, 2)
+	if text == "" then hide(strip.status.p) return end
+	withString(text, function(s) setText(strip.status.p, s) end)
+	sheet(strip.status.p, "color:%s;background:%s;border:0;font-size:12px;padding:0 10px", good and look.text or "#e0a060", look.back)
+	local w = math.min(strip.w or 300, #text * 7 + 24)
+	setFixedSize(strip.status.p, w, LOW - 1)
+	move(strip.status.p, (strip.w or w) - w, 0)
+	show(strip.status.p) raise(strip.status.p)
+	U.SetTimer(main, 2, 3000, nil)
+end
+local function paint()                                            -- the icon in the toolbar: bright while the bar is there
+	for _, b in ipairs(bars) do
+		if alive(b.icon) then
+			local open = strip and alive(strip) and strip.open
+			sheet(b.icon.p, 'QPushButton{border:0;padding:0;margin:0;background:transparent;min-width:20px;max-width:20px;min-height:20px;max-height:20px;image:url("%s")}QPushButton:hover{image:url("%s")}',
+				toolIcon(open and "#ffffff" or look.text), toolIcon(open and "#ffffff" or look.bright))
+		end
+	end
+end
+local function button(parent, tip, x, y, w, h, f, more)       -- f: clicked; more: sees every event first, true: nobody else gets it
+	local b
+	withString("", function(s) b = newButton(malloc(256), s, parent) end)
+	setFocus(b, 0)
+	if tip ~= "" then withString(tip, function(s) setToolTip(b, s) end) end
+	setFixedSize(b, w, h)
+	move(b, x, y)
+	watch(b, function(kind, ev)
+		if more and more(b, kind, ev) then return true end
+		if kind == 3 and ffi.cast("int*", ev)[20] == 1 then           -- released, left button, still over it
+			local d, gx, gy = ffi.cast("double*", ev), M.geo(b)
+			if d[8] >= gx and d[9] >= gy and d[8] < gx + w and d[9] < gy + h then f() end
+		elseif kind == 31 and strip and alive(strip.across) then      -- the mouse wheel scrolls, also at the ends: nothing below gets it
+			sendEvent(strip.across.p, ev)
+			return true
+		end
+	end)
+	return hold(b)
+end
+
+-- ---------------- changing the list ----------------
+-- The Python part of Spline Presets keeps the presets: it alone writes the file, and it tells Fusion's buttons and this bar.
+local tell, deliver, place, fill, drag, endDrag, dragTimer, onPreset, dropAsk, openMenu, openField, chosen
+do
+	local newMenu = fn(W, "??0QMenu@@QEAA@PEAVQWidget@@@Z", "void*(*)(void*, void*)")
+	local addAction = fn(W, "?addAction@QMenu@@QEAAPEAVQAction@@AEBVQString@@@Z", "void*(*)(void*, void*)")
+	local popup = fn(W, "?popup@QMenu@@QEAAXAEBVQPoint@@PEAVQAction@@@Z", "void(*)(void*, const int*, void*)")
+	local newField = fn(W, "??0QLineEdit@@QEAA@PEAVQWidget@@@Z", "void*(*)(void*, void*)")
+	local setFieldText = fn(W, "?setText@QLineEdit@@QEAAXAEBVQString@@@Z", "void(*)(void*, void*)")
+	local setHint = fn(W, "?setPlaceholderText@QLineEdit@@QEAAXAEBVQString@@@Z", "void(*)(void*, void*)")
+	local fieldText = fn(W, "?text@QLineEdit@@QEBA?AVQString@@XZ", "void*(*)(void*, void*)")
+	local maxLength = fn(W, "?setMaxLength@QLineEdit@@QEAAXH@Z", "void(*)(void*, int)")
+	local selectAll = fn(W, "?selectAll@QLineEdit@@QEAAXXZ", "void(*)(void*)")
+	local focus = fn(W, "?setFocus@QWidget@@QEAAXW4FocusReason@Qt@@@Z", "void(*)(void*, int)")
+local outbox, number = {}, os.time() % 100000 * 1000
+function tell(what, c, more)                                 -- sent a moment later, never from inside an event
+	number = number + 1
+	outbox[#outbox + 1] = { text = table.concat({ number, what, c and ("%.6f,%.6f,%.6f,%.6f"):format(c[1], c[2], c[3], c[4]) or "", more or "" }, "\t"), tries = 0 }
+	U.PostMessageA(main, MSG.tell, 0, 0)
+end
+-- The Python part can't answer while it waits for Resolve itself, which means for us: ask briefly, then again a little later.
+-- It knows by the number what it already got.
+function deliver()
+	U.KillTimer(main, 5)
+	while #outbox > 0 do
+		local m = outbox[1]
+		local helper = U.FindWindowExA(ffi.cast(voidp, ffi.cast("intptr_t", -3)), nil, "VizionPresetsHelper", nil)
+		local d, answer = ffi.new("VE_COPYDATA", 8, #m.text, m.text), ffi.new("uintptr_t[1]")
+		if helper ~= nil and U.SendMessageTimeoutA(helper, 0x4A, 0, ffi.cast("intptr_t", ffi.cast(voidp, d)), 2, 60, answer) ~= 0 and answer[0] == 1 then
+			table.remove(outbox, 1)
+		elseif helper ~= nil and m.tries < 100 then
+			m.tries = m.tries + 1
+			U.SetTimer(main, 5, 60, nil)
+			return
+		else
+			outbox = {}
+			say("Presets can't be changed right now", false)
+			place()
+		end
+	end
+end
+-- dragging a button to another place: nothing is saved before it is let go; away from the bar it goes back
+local DRAG, SIDE, SCROLL, AWAY = 10, 24, 10, 40                      -- how far the mouse goes first; near the ends it scrolls, this much at a time
+function place()                                                  -- every button to its place, the dragged one stays under the mouse
+	if not strip or not alive(strip) then return end
+	for i, b in ipairs(strip.buttons) do
+		if alive(b) and not (drag and drag.moved and drag.i == i) then
+			local s = i
+			if drag and drag.moved and i <= #presets then s = i > drag.i and i - 1 or i if s >= drag.slot then s = s + 1 end end
+			move(b.p, EDGE + (s - 1) * (SIZE + GAP), 1)
+		end
+	end
+end
+function endDrag()
+	U.KillTimer(main, 3)
+	drag = nil
+	place()
+end
+local function dragTo(sx, sy)
+	local d = drag
+	d.sx, d.sy = sx, sy
+	if not d.moved then
+		if math.max(math.abs(sx - d.x0), math.abs(sy - d.y0)) < DRAG then return end
+		d.moved = true
+		raise(d.b)
+		U.SetTimer(main, 3, 25, nil)
+	end
+	local px, py = M.geo(strip.inside.p)
+	local x = math.max(0, math.min(EDGE + #presets * (SIZE + GAP), math.floor(sx - d.gx - px)))
+	move(d.b, x, 1)
+	local slot = math.max(1, math.min(#presets, math.floor((x - EDGE) / (SIZE + GAP) + 1.5)))
+	if sy < py - AWAY or sy > py + LOW + AWAY then slot = d.i end
+	if slot ~= d.slot then d.slot = slot place() end
+end
+function dragTimer()
+	if not drag or not drag.moved or not strip or not alive(strip) then U.KillTimer(main, 3) drag = nil return end
+	drag.gone = (M.held or function() return U.GetAsyncKeyState(1) < 0 or U.GetAsyncKeyState(2) < 0 end)() and 0 or (drag.gone or 0) + 1      -- M.held: tests only
+	if drag.gone > 3 then setDown(drag.b, false) endDrag() return end      -- let go, and Qt was never told
+	local x, _, w = M.geo(strip.view.p)
+	local by = drag.sx < x + SIDE and -SCROLL or drag.sx > x + w - SIDE and SCROLL or 0
+	if by == 0 or sliderMax(strip.across.p) == 0 then return end
+	sliderSet(strip.across.p, sliderValue(strip.across.p) + by)
+	dragTo(drag.sx, drag.sy)
+end
+function onPreset(i, b, kind, ev)                            -- a preset's own events
+	if kind == 82 then U.PostMessageA(main, MSG.menu, i, 0) return true end      -- right click
+	if kind ~= 2 and kind ~= 3 and kind ~= 4 and kind ~= 5 then return end
+	local d, n = ffi.cast("double*", ev), ffi.cast("int*", ev)      -- QMouseEvent: place on screen at 64, button at 80, buttons held at 84
+	if kind == 2 or kind == 4 then
+		if drag and drag.moved then return true end
+		if n[20] == 1 and i <= #presets then
+			local gx = M.geo(b)
+			drag = { i = i, b = b, slot = i, x0 = d[8], y0 = d[9], gx = d[8] - gx }
+		end
+	elseif drag and drag.i == i then
+		if kind == 5 then
+			if bit.band(n[21], 1) == 0 then return end
+			dragTo(d[8], d[9])
+			return drag.moved
+		end
+		if not drag.moved then drag = nil return end
+		if n[20] == 1 then
+			local to = drag.slot
+			setDown(b, false)
+			if to == i then endDrag() else
+				U.KillTimer(main, 3)
+				drag.done = true                                       -- stays where it is until the new list is there
+				local x = EDGE + (to - 1) * (SIZE + GAP)
+				move(b, x, 1)
+				tell("move", presets[i].curve, tostring(to - 1))
+				U.SetTimer(main, 4, 1500, nil)
+			end
+		end
+		return true
+	end
+end
+-- a small menu, then a text field. What was chosen is told by a throwaway object that is deleted by the signal (as for undo).
+local ask = { bells = {} }
+local EDITKEYS = {}                                                -- keys a text field uses: Esc to Delete, Home to Down
+for _, k in ipairs{ 0x01000003, 0x01000004, 0x01000005, 0x01000007, 0x01000010, 0x01000011, 0x01000012, 0x01000014, 0x01000020 } do EDITKEYS[k] = true end
+local function bell(from, signal, message)
+	local o, c = malloc(64), ptr1()
+	newObject(o, nil)
+	local h = hold(o)
+	ask.bells[#ask.bells + 1] = h
+	watch(o, function(kind) if kind == 52 then U.PostMessageA(main, message, ask.which or 0, 1) end end)
+	connect(c, from, signal, o, "1deleteLater()", 0)
+	connected(c)
+end
+function dropAsk()
+	for _, h in ipairs(ask.bells) do unwatch(h) if alive(h) then deleteLater(h.p) end end
+	unwatch(ask.field)
+	for _, k in ipairs{ "menu", "box" } do if alive(ask[k]) then hide(ask[k].p) deleteLater(ask[k].p) end end
+	ask = { bells = {} }
+end
+function openMenu(i)
+	local p, b = presets[i], strip and strip.buttons[i]
+	if i == #presets + 1 then tell("restore") return end             -- right click on the plus: the last removed one comes back
+	if not p or not p.own or not alive(b) then return end
+	dropAsk()
+	ask.which, ask.curve, ask.name = i, p.curve, p.named
+	ask.menu = hold(newMenu(malloc(256), nil))
+	withString("Rename", function(s) bell(addAction(ask.menu.p, s), "2triggered()", MSG.field) end)
+	withString("Remove", function(s) bell(addAction(ask.menu.p, s), "2triggered()", MSG.named) end)
+	if M.unseen then setAttribute(ask.menu.p, 103, true) end          -- tests only: not on screen
+	local x, y = M.geo(b.p)
+	popup(ask.menu.p, ffi.new("int[2]", x + 6, y + SIZE), nil)
+end
+function openField()
+	local b, c, name, i = strip and strip.buttons[ask.which], ask.curve, ask.name, ask.which
+	if not c or not alive(b) then return end
+	dropAsk()
+	ask.which, ask.curve, ask.name, ask.typing = i, c, name, true
+	ask.box = hold(newWidget(malloc(256), nil, 9))                    -- Qt::Popup: takes the keyboard, closes on Esc or a click elsewhere
+	setAttribute(ask.box.p, 76, false)                             -- Qt::WA_QuitOnClose
+	setFixedSize(ask.box.p, 190, 28)
+	ask.field = hold(newField(malloc(256), ask.box.p))
+	setFixedSize(ask.field.p, 190, 28)
+	maxLength(ask.field.p, 40)
+	sheet(ask.field.p, "QLineEdit{min-height:26px;max-height:26px;margin:0;background:%s;color:%s;border:1px solid %s;padding:0 7px;selection-background-color:%s;selection-color:#ffffff}", look.back, look.bright, look.handle, look.handle)
+	withString(name, function(s) setFieldText(ask.field.p, s) end)
+	withString(name == "" and "Name" or "Empty: no name", function(s) setHint(ask.field.p, s) end)
+	bell(ask.field.p, "2returnPressed()", MSG.named)
+	watch(ask.field.p, function(kind, ev)
+		if kind == 51 then                                            -- while a name is typed no key is a Resolve shortcut
+			local bits = ffi.cast(u16p, ev) + 9
+			bits[0] = bit.bor(bits[0], 4)                               -- QEvent::accept()
+			return true
+		elseif kind == 6 or kind == 7 then
+			local e = ffi.cast(u32p, ev)                                -- QKeyEvent: modifiers at 24, key at 40
+			local key, ctrl, alt, meta = tonumber(e[10]), bit.band(e[6], 0x04000000) ~= 0, bit.band(e[6], 0x08000000) ~= 0, bit.band(e[6], 0x10000000) ~= 0
+			local uses = EDITKEYS[key] or (key >= 0x01000000 or meta or alt ~= ctrl) and ctrl and not alt and not meta and key < 128 and ("ACVXYZ"):find(string.char(key), 1, true)
+				or key < 0x01000000 and not meta and alt == ctrl
+			if key == 0x01000000 and kind == 6 then hide(ask.box.p) end
+			if not uses then
+				local bits = ffi.cast(u16p, ev) + 9
+				bits[0] = bit.bor(bits[0], 4)
+				return true
+			end
+		end
+	end)
+	if M.unseen then setAttribute(ask.box.p, 103, true) end
+	local x, y = M.geo(b.p)
+	move(ask.box.p, x, y + SIZE + 3)
+	show(ask.box.p)
+	focus(ask.field.p, 4)                                          -- Qt::PopupFocusReason
+	selectAll(ask.field.p)
+end
+local function utf8(s)                                           -- a QString* as Lua text
+	local n, p, t, i = ffi.cast(i32p, s[0])[1], ffi.cast(u16p, ffi.cast(charp, s[0]) + tonumber(ffi.cast(i64p, s[0])[2])), {}, 0
+	while i < n do
+		local c = p[i]
+		if c >= 0xD800 and c < 0xDC00 and i + 1 < n then i = i + 1 c = 0x10000 + (c - 0xD800) * 1024 + (p[i] - 0xDC00) end
+		if c < 32 then t[#t + 1] = " "
+		elseif c < 0x80 then t[#t + 1] = string.char(c)
+		elseif c < 0x800 then t[#t + 1] = string.char(0xC0 + math.floor(c / 64), 0x80 + c % 64)
+		elseif c < 0x10000 then t[#t + 1] = string.char(0xE0 + math.floor(c / 4096), 0x80 + math.floor(c / 64) % 64, 0x80 + c % 64)
+		else t[#t + 1] = string.char(0xF0 + math.floor(c / 262144), 0x80 + math.floor(c / 4096) % 64, 0x80 + math.floor(c / 64) % 64, 0x80 + c % 64) end
+		i = i + 1
+	end
+	return table.concat(t)
+end
+function chosen()                                          -- the name was typed, or "Remove" was picked
+	if not ask.curve then return end
+	if ask.typing then
+		local s = ptr1()
+		fieldText(ask.field.p, s)
+		local name = utf8(s)
+		freeString(s)
+		tell("rename", ask.curve, name)
+	else tell("remove", ask.curve) end
+	dropAsk()
+end
+end
+
+local function arrange()                                          -- the scroll area fills the bar; a scroll bar only when there are too many
+	if not strip or not alive(strip) then return end
+	local _, _, w = geometry(strip.p)
+	local need = 2 * EDGE + #strip.buttons * (SIZE + GAP) - GAP
+	local scrolls = need > w
+	local h = scrolls and HIGH or LOW
+	if strip.w == w and strip.need == need then return end
+	strip.w, strip.need = w, need
+	setFixedHeight(strip.p, h)
+	barAcross(strip.area.p, scrolls and 2 or 1)                    -- 2: always, 1: never
+	setFixedSize(strip.area.p, w, h - 1)                           -- the last line is the border
+	setFixedSize(strip.inside.p, math.max(need, w), LOW - 1)
+end
+function fill()                                             -- the buttons, made anew only when the list has changed
+	if not strip or not alive(strip) then return end
+	local list, key = loadPresets(), {}
+	for i, c in ipairs(list) do key[i] = (c.named or c.name) .. "\0" .. table.concat(c.curve, ",") end
+	key = table.concat(key, "\1")
+	if key == strip.key then
+		if drag and drag.done then drag = nil end
+		if not drag then place() end
+		return
+	end
+	for _, b in ipairs(strip.buttons) do unwatch(b) if alive(b) then hide(b.p) deleteLater(b.p) end end
+	local more = strip.key and #list > #presets
+	presets, strip.key, strip.buttons, strip.need, drag = list, key, {}, nil, nil
+	dropAsk()
+	for i = 1, #presets + 1 do                                      -- the last one is the plus
+		local c = presets[i]
+		local b = button(strip.inside.p, c and c.name or "Save the selected curve as a preset\nRight-click: bring back the one removed last", EDGE + (i - 1) * (SIZE + GAP), 1, SIZE, SIZE,
+			function() U.PostMessageA(main, MSG.apply, i, U.GetAsyncKeyState(0x10) < 0 and 1 or 0) end, function(b, kind, ev) return onPreset(i, b, kind, ev) end)
+		strip.buttons[i] = b
+		buttonLook(b, c and c.curve)
+		show(b.p)
+	end
+	strip.plus = strip.buttons[#presets + 1]
+	arrange()
+	if more then posted(strip.area.p, 0) sliderSet(strip.across.p, sliderMax(strip.across.p)) end      -- one was added: it is at the end
+end
+local function colour()
+	sheet(strip.p, "QWidget#VizionEditPresets{background:%s;border:0;border-bottom:1px solid %s}", look.back, look.line)
+	sheet(strip.area.p, "QScrollArea#VizionEditPresets{background:%s;border:0}", look.back)
+	sheet(strip.inside.p, "QWidget#VizionEditPresets{background:%s;border:0}", look.back)
+	sheet(strip.across.p, "QScrollBar:horizontal{background:%s;border:0;margin:0;height:5px}"
+		.. "QScrollBar::handle:horizontal{background:%s;border:0;border-radius:1px;margin:0 8px 2px 8px;min-width:30px}QScrollBar::handle:horizontal:hover{background:%s}"
+		.. "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0;height:0;border:0}"
+		.. "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{background:none}", look.back, look.handle, look.text)
+	for i, b in ipairs(strip.buttons) do if alive(b) then buttonLook(b, presets[i] and presets[i].curve) end end
+end
+local function dropStrip()
+	dropAsk()
+	if not strip then return end
+	for i = 2, 4 do U.KillTimer(main, i) end
+	drag = nil
+	for _, b in ipairs(strip.buttons) do unwatch(b) end
+	unwatch({ p = strip.p, ref = strip.ref }) unwatch(strip.view) unwatch(strip.inside)
+	if alive(strip) then hide(strip.p) deleteLater(strip.p) end     -- its layout closes the gap
+	strip = nil
+end
+local function addStrip(b)                                        -- a row of its own in the panel, right under the toolbar: everything below moves down
+	dropStrip()
+	local panel = q.parent(b.bar.p)
+	local l = panel ~= nil and layoutOf(panel) or nil
+	if l == nil or M.class(l) ~= "QVBoxLayout" then error("the keyframe panel is laid out differently") end
+	local at = placeOf(l, b.bar.p)
+	if at < 0 then error("the toolbar is not in the panel's layout") end
+	local p = newWidget(malloc(256), panel, 0)
+	hide(p)
+	strip = hold(p)
+	strip.buttons, strip.bar, strip.open = {}, b, false
+	strip.area = hold(newArea(malloc(256), p))
+	strip.inside = hold(newWidget(malloc(256), nil, 0))
+	for _, w in ipairs{ p, strip.area.p, strip.inside.p } do withString("VizionEditPresets", function(s) setName(w, s) end) end      -- so that the look stays with these
+	setAttribute(p, 93, true) setAttribute(strip.inside.p, 93, true)      -- Qt::WA_StyledBackground
+	setFrame(strip.area.p, 0)
+	setFocus(strip.area.p, 0)
+	barDown(strip.area.p, 1)
+	setContent(strip.area.p, strip.inside.p)
+	strip.across = hold(scrollBar(strip.area.p))
+	scrollStep(strip.across.p, SIZE + GAP)
+	strip.view = hold(viewportOf(strip.area.p))
+	for _, w in ipairs{ p, strip.area.p, strip.view.p, strip.inside.p, strip.across.p } do setAttribute(w, 73, true) end      -- Qt::WA_NoMousePropagation: the panel gets no clicks from here
+	local function wheel(kind, ev) if kind == 31 and alive(strip.across) then sendEvent(strip.across.p, ev) return true end end
+	watch(strip.view.p, wheel) watch(strip.inside.p, wheel)
+	watch(p, function(kind) if kind == 14 then arrange() end end)
+	strip.status = hold(newLabel(malloc(256), p, 0))
+	hide(strip.status.p)
+	setFixedHeight(p, LOW)
+	insertInto(l, at + 1, p, 0, 0)
+	fill()
+	colour()
+end
+local function follow()                                           -- undocking the panel takes the toolbar into another window, docking puts it back: the bar goes along
+	if not strip or not alive(strip) or not alive(strip.bar.bar) then return end
+	local tools = strip.bar.bar.p
+	local panel = q.parent(tools)
+	local l = panel ~= nil and layoutOf(panel) or nil
+	if l == nil or M.class(l) ~= "QVBoxLayout" then return end
+	local at, now = placeOf(l, tools), placeOf(l, strip.p)
+	if at < 0 or now == at + 1 then return end
+	insertInto(l, now >= 0 and now < at and at or at + 1, strip.p, 0, 0)      -- it leaves its old place first
+	if strip.open then show(strip.p) arrange() else hide(strip.p) end
+	log("the bar followed the toolbar")
+end
+local function openStrip(open)
+	if not strip or not alive(strip) then return end
+	strip.open = open
+	if open then fill() show(strip.p) arrange() else hide(strip.p) end
+	paint()
+end
+
+-- ================================================================== doing it
+local function actions(w)
+	local l, r = ptr1(), {}
+	actionsOf(w, l)
+	local d = ffi.cast(charp, l[0])
+	local n = ffi.cast(i32p, d)
+	for i = n[2], n[3] - 1 do r[#r + 1] = ffi.cast(voidpp, d + 16)[i] end
+	if n[0] == 1 then q.dropList(l[0]) end                         -- a list of our own
+	return r
+end
+local function undo()                                             -- Edit > Undo, only for a change that didn't come out as asked for
+	return M.each(function(bar)
+		if M.class(bar) ~= "UiMainMenuBar" or not q.isVisible(bar) then return end
+		for _, a in ipairs(actions(bar)) do
+			local m = menuOf(a)
+			if m ~= nil then for _, x in ipairs(actions(m)) do if nameOf(x) == "editUndo" then activate(x, 0) return true end end end
+		end
+	end)
+end
+-- On a version nobody has tried yet, curves.lua finds its way or stops, but it can't look into Resolve's side of the message.
+-- So the first click after a start only says so.
+local TESTED = { ["21.2.2"] = true }
+local asked
+local function version()
+	for _, d in ipairs{ "unsigned long GetModuleFileNameW(void*, uint16_t*, unsigned long);", "unsigned long GetFileVersionInfoSizeW(const uint16_t*, unsigned long*);",
+		"int GetFileVersionInfoW(const uint16_t*, unsigned long, unsigned long, void*);", "int VerQueryValueW(const void*, const uint16_t*, void**, unsigned int*);" } do pcall(ffi.cdef, d) end
+	local v, path = ffi.load("version"), ffi.new("uint16_t[1024]")
+	kernel.GetModuleFileNameW(nil, path, 1024)
+	local size = v.GetFileVersionInfoSizeW(path, nil)
+	local data, out, n = ffi.new("char[?]", size + 8), ptr1(), ffi.new("unsigned int[1]")
+	if size == 0 or v.GetFileVersionInfoW(path, 0, size, data) == 0 or v.VerQueryValueW(data, ffi.new("uint16_t[2]", 92, 0), out, n) == 0 then return "?" end
+	local i = ffi.cast(u32p, out[0])                               -- VS_FIXEDFILEINFO: the file's version at 8
+	return ("%d.%d.%d"):format(math.floor(i[2] / 65536), i[2] % 65536, math.floor(i[3] / 65536))
+end
+-- Resolve changes the clip at once and adds one step to its undo list
+local function apply(c, reverse)
+	say("")
+	local t, result = os.clock(), nil
+	K.why = nil
+	local ok, err = pcall(function()
+		local v = panel()
+		if not v then error({ say = "Open the keyframe panel first" }, 0) end
+		if not c then
+			local now = K.read(v)
+			tell("add", now)
+			result = "read " .. curveText(now)
+			return
+		end
+		if not asked then
+			asked = true
+			local ok, now = pcall(version)
+			now = ok and now or "?"
+			log("Resolve " .. now)
+			if not TESTED[now] then error({ say = "Not tested with Resolve " .. now .. ". Save, then click again" }, 0) end
+		end
+		if reverse then c = { 1 - c[3], 1 - c[4], 1 - c[1], 1 - c[2] } end
+		local many, curves, jobs = K.apply(v, c)
+		local fine, how = pcall(K.check, v, jobs)
+		if not fine then error({ say = "Please look at the curve: it couldn't be checked" }, 0) end
+		result = ("%d stretches, %d curves, %s"):format(many, curves, how)
+		if how == "same" then error({ say = "Resolve didn't take the change" }, 0) end
+		if how == "bad" then
+			local back = undo()
+			-- Fusion can hold on to the handles of a title whose curve was clicked in its own Spline panel: as soon as one
+			-- handle is written, the one facing it is the old one again. Its scripts can't get around that either.
+			for _, j in ipairs(jobs) do
+				if back and j.curve.id:find("^3#@") then error({ say = "Fusion kept the old curve: reopen the project, then try again" }, 0) end
+			end
+			error({ say = back and "That didn't work, so it was undone" or "That didn't work. Please press Ctrl+Z" }, 0)
+		end
+	end)
+	if not ok then
+		say(type(err) == "table" and err.say or "That didn't work", false)
+		if type(err) == "table" then result = (result and result .. ", " or "") .. err.say else log("ERROR while changing a curve: " .. tostring(err)) end
+	end
+	M.result = result or "error"
+	log("result: " .. M.result .. (K.why and " (" .. K.why .. ")" or "") .. ", " .. math.floor((os.clock() - t) * 1000) .. " ms")
+end
+
+-- ================================================================== the icon in the toolbar
+local function placeIcon(b)                                      -- right before the arrow, as one more of the toolbar's own: its layout keeps it there
+	if not alive(b.bar) or not alive(b.icon) then return end
+	local l, tools = layoutOf(b.bar.p), nil
+	M.each(function(w) if q.parent(w) == b.bar.p and nameOf(w) == "toolsCollapsibleWidget" then tools = w end end)
+	local at = l ~= nil and tools and M.class(l) == "QHBoxLayout" and placeOf(l, tools) or -1
+	if at < 0 then error("the toolbar is laid out differently") end
+	insertInto(l, at, b.icon.p, 0, 0x80)                          -- Qt::AlignVCenter
+end
+local function onEditPage(w)                                      -- the Cut page has a keyframe panel of the same kind, not tried there
+	while w ~= nil do if nameOf(w) == "frameEditPageKeyframeEditor" or M.class(w) == MAIN[3] then return true end w = q.parent(w) end
+	return false
+end
+local function attach()
+	M.each(function(w)
+		if nameOf(w) == "keyframeToolbarButtons" and onEditPage(w) then
+			for i = #bars, 1, -1 do if not alive(bars[i].bar) then table.remove(bars, i) end end
+			for _, b in ipairs(bars) do if b.bar.p == w then return end end
+			local b = { bar = hold(w) }
+			readLook(w)
+			b.icon = button(w, "Spline Presets", 0, 1, 20, 20, function() U.PostMessageA(main, MSG.toggle, 0, 0) end)
+			local n = #bars + 1
+			b.n = n
+			bars[n] = b
+			watch(w, function(kind)                                -- the panel closes and opens again
+				if kind == 17 or kind == 39 or kind == 100 then U.PostMessageA(main, MSG.look, 1, 0) end      -- shown, other colours: look again
+			end)
+			placeIcon(b)
+			show(b.icon.p)
+			addStrip(b)
+		end
+	end)
+	if strip then openStrip(wanted()) end
+	return #bars
+end
+local function detach()
+	dropStrip()
+	for _, b in ipairs(bars) do
+		unwatch(b.bar) unwatch(b.icon)
+		if alive(b.icon) then hide(b.icon.p) deleteLater(b.icon.p) end
+	end
+	bars = {}
+end
+
+-- an object of Qt's plainest class, with our own function in the place of eventFilter
+do
+	local std = ffi.cast(voidpp, M.address(Q, "??_7QObject@@6B@"))
+	if std[5] ~= M.address(Q, "?eventFilter@QObject@@UEAA_NPEAV1@PEAVQEvent@@@Z") then error("this Qt is laid out differently") end
+	M.filterCallback = ffi.cast(typ("bool(*)(void*, void*, void*)"), function(_, watched, ev)
+		local f = on[id(watched)]
+		return f ~= nil and guard("event", f, tonumber(ffi.cast(u16p, ev)[8]), ev) == true      -- QEvent: its type at 16; true: nobody else gets it
+	end)
+	M.table = ffi.new("void*[13]")
+	for i = -1, 11 do M.table[i + 1] = std[i] end
+	M.table[6] = ffi.cast(voidp, M.filterCallback)
+	filter = malloc(64)
+	newObject(filter, nil)
+	ffi.cast(voidpp, filter)[0] = M.table + 1
+end
+
+local function onMessage(h, msg, w, l)
+	if msg == MSG.toggle or msg == MSG.close then
+		if not strip or not alive(strip) then return 0 end
+		local open = msg == MSG.toggle and not strip.open
+		openStrip(open)
+		remember(open)
+		return 1
+	elseif msg == MSG.apply then
+		if tonumber(w) == #presets + 1 then apply(nil) return 1 end      -- the plus
+		local p = presets[tonumber(w)]
+		if p then apply(p.curve, l ~= 0) return 1 end
+	elseif msg == MSG.state then return (strip and strip.open and 2 or 0) + #bars * 16
+	elseif msg == MSG.tell then deliver() return 1
+	elseif msg == MSG.menu then openMenu(tonumber(w)) return 1
+	elseif msg == MSG.field then openField() return 1
+	elseif msg == MSG.named then chosen() return 1
+	elseif msg == 0x4A then                                          -- WM_COPYDATA from the Python part: 1 or 0, a text
+		local d = ffi.cast("VE_COPYDATA*", l)
+		local good, text = ffi.string(d.data, d.size):match("^(%d)(.*)$")
+		if d.kind ~= 1 or not good then return 0 end
+		say(text, good == "1")
+		return 1
+	elseif msg == MSG.look then
+		if w == 0 or #bars == 0 or not strip or not alive(strip) then return attach() end
+		if alive(bars[1].bar) and readLook(bars[1].bar.p) then colour() paint() end
+		follow()
+		fill()
+	elseif msg == MSG.off then
+		detach()
+		log("off")
+		U.PostMessageA(h, 0x10, 0, 0)                              -- WM_CLOSE: the message window goes last
+		return 1
+	end
+	return 0
+end
+do
+	local MESSAGES = ffi.cast(voidp, ffi.cast("intptr_t", -3))
+	local old = U.FindWindowExA(MESSAGES, nil, nil, CLASS)
+	if old ~= nil then U.SendMessageA(old, MSG.off, 0, 0) end      -- an earlier copy takes itself out
+	M.proc = ffi.cast("VE_WNDPROC", function(h, msg, w, l)
+		if msg == 0x4A or msg > APP and msg <= LAST then return guard("message " .. msg, onMessage, h, msg, w, l) or 0 end
+		if msg == 0x113 then
+			w = tonumber(w)
+			if w == 2 then guard("status", say, "", true)
+			elseif w == 3 then guard("drag", dragTimer)
+			elseif w == 4 then U.KillTimer(main, 4) if drag and drag.done then guard("drag", endDrag) end      -- no answer: back to its place
+			elseif w == 5 then guard("deliver", deliver)
+			end
+			return 0
+		end
+		return U.DefWindowProcA(h, msg, w, l)
+	end)
+	local c = ffi.new("VE_WNDCLASS")
+	M.class_ = CLASS
+	c.proc, c.instance, c.name = M.proc, C.GetModuleHandleA(nil), CLASS
+	U.UnregisterClassA(CLASS, c.instance)
+	if U.RegisterClassA(c) == 0 then
+		c.name = CLASS .. os.time()                                -- the old window is still closing
+		if U.RegisterClassA(c) == 0 then error("the window class is taken") end
+	end
+	main = U.CreateWindowExA(0, c.name, CLASS, 0, 0, 0, 0, 0, MESSAGES, nil, c.instance, nil)
+	if main == nil then error("no message window") end
+end
+log("icons: " .. attach())
+VizionEdit = { M = M, K = K }
 '''
 
 

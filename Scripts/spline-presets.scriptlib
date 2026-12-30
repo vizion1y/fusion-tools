@@ -98,7 +98,7 @@ local function windows()                                           -- the hidden
 		local w = ffi.C.pbtn_find(ffi.cast("void*", ffi.cast("intptr_t", -3)), nil, class, nil)      -- -3: among the windows that only get messages
 		return w ~= nil and w or nil
 	end
-	return ffi.C, find("VizionPresetsHelper"), find("VizionPresetsUi")
+	return ffi.C, find("VizionPresetsHelper"), find("VizionPresetsUi"), find("VizionEditPresetsUi")
 end
 local function command(f)
 	return function()
@@ -107,9 +107,11 @@ local function command(f)
 	end
 end
 _G.presetsoff = command(function()
-	local C, helper, buttons = windows()
+	local C, helper, buttons, edit = windows()
 	if helper then C.pbtn_post(helper, 0x10, 0, 0)                 -- close: it takes the buttons out and ends
-	elseif buttons then C.pbtn_post(buttons, 0x8004, 0, 0)         -- nobody left to do it: the buttons take themselves out
+	elseif buttons or edit then                                    -- nobody left to do it: the buttons take themselves out
+		if buttons then C.pbtn_post(buttons, 0x8004, 0, 0) end
+		if edit then C.pbtn_post(edit, 0x8001, 0, 0) end
 	else return "already off" end
 	return "off until Resolve starts again. presetson() brings them back now"
 end)

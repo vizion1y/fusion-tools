@@ -1,0 +1,190 @@
+-- Proxy Divider: the proxy sizes of Fusion Studio's Prx and APrx buttons for DaVinci Resolve's Fusion page.
+-- Right-click the playback bar: "Proxy" and "Auto Proxy" are now submenus with On and the dividers.
+-- Picking a divider switches that proxy on and lowers the viewer resolution by that much; 1 switches it off.
+-- Proxy works all the time, Auto Proxy only while you're changing something. Each has its own divider.
+-- The dividers belong to the open comp, so pick them again in other comps.
+-- Install: put this file in the Fusion\Config folder and restart Resolve:
+--   Windows: %APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Config
+--   Mac: ~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Config
+-- Remove: delete this file and restart Resolve; Fusion's own entries are back.
+-- Tested in Resolve Studio 21.1.1 on Windows, with Resolve in English.
+-- by vizion1y - coded with Claude
+{
+	Action
+	{
+		ID = "ProxyDivider_Toggle",
+		Category = "Proxy Divider",
+		Name = "Proxy On/Off",
+		Type = "Toggle",
+
+		Targets =
+		{
+			Composition =
+			{
+				Update = _Lua [=[ self.Checked = target:GetAttrs().COMPB_Proxy ]=],
+
+				Execute = _Lua [=[
+					local on = not target:GetAttrs().COMPB_Proxy
+					-- A divider of 1 lowers nothing, so start with the default from Fusion's preferences (or 3)
+					if on and (target:GetPrefs("Comp.Interactive.Proxy.Scale") or 1) <= 1 then
+						local n = app:GetPrefs("Comp.Interactive.Proxy.Scale") or 1
+						target:SetPrefs("Comp.Interactive.Proxy.Scale", n > 1 and n or 3)
+					end
+					target:SetAttrs({ COMPB_Proxy = on })
+				]=],
+			},
+		},
+	},
+
+	Action
+	{
+		ID = "ProxyDivider_Set",
+		Category = "Proxy Divider",
+		Name = "Set Proxy Divider",
+		Type = "Toggle",
+
+		Args =
+		{
+			{ "divider", Type = "number", Required = true },
+		},
+
+		Targets =
+		{
+			Composition =
+			{
+				-- Checkmark on the divider in use (1 = Proxy off)
+				Update = _Lua [=[
+					local n = self:Get("ArgValues.divider") or 1
+					local on = target:GetAttrs().COMPB_Proxy
+					local now = target:GetPrefs("Comp.Interactive.Proxy.Scale") or 1
+					self.Checked = (n == 1 and (not on or now <= 1)) or (n > 1 and on and now == n) or false
+				]=],
+
+				-- The viewer only follows a new divider when Proxy is switched off and on again.
+				-- 1 leaves the last divider stored, so On brings it back.
+				Execute = _Lua [=[
+					local n = args.divider or 1
+					target:SetAttrs({ COMPB_Proxy = false })
+					if n > 1 then
+						target:SetPrefs("Comp.Interactive.Proxy.Scale", n)
+						target:SetAttrs({ COMPB_Proxy = true })
+					end
+				]=],
+			},
+		},
+	},
+
+	Action
+	{
+		ID = "ProxyDivider_AutoToggle",
+		Category = "Proxy Divider",
+		Name = "Auto Proxy On/Off",
+		Type = "Toggle",
+
+		Targets =
+		{
+			Composition =
+			{
+				Update = _Lua [=[ self.Checked = target:GetPrefs("Comp.Interactive.Proxy.Auto") ]=],
+
+				Execute = _Lua [=[
+					local on = not target:GetPrefs("Comp.Interactive.Proxy.Auto")
+					if on and (target:GetPrefs("Comp.Interactive.Proxy.AutoScale") or 1) <= 1 then
+						local n = app:GetPrefs("Comp.Interactive.Proxy.AutoScale") or 1
+						target:SetPrefs("Comp.Interactive.Proxy.AutoScale", n > 1 and n or 3)
+					end
+					target:SetPrefs("Comp.Interactive.Proxy.Auto", on)
+				]=],
+			},
+		},
+	},
+
+	Action
+	{
+		ID = "ProxyDivider_AutoSet",
+		Category = "Proxy Divider",
+		Name = "Set Auto Proxy Divider",
+		Type = "Toggle",
+
+		Args =
+		{
+			{ "divider", Type = "number", Required = true },
+		},
+
+		Targets =
+		{
+			Composition =
+			{
+				-- Checkmark on the divider in use (1 = Auto Proxy off)
+				Update = _Lua [=[
+					local n = self:Get("ArgValues.divider") or 1
+					local on = target:GetPrefs("Comp.Interactive.Proxy.Auto")
+					local now = target:GetPrefs("Comp.Interactive.Proxy.AutoScale") or 1
+					self.Checked = (n == 1 and (not on or now <= 1)) or (n > 1 and on and now == n) or false
+				]=],
+
+				Execute = _Lua [=[
+					local n = args.divider or 1
+					target:SetPrefs("Comp.Interactive.Proxy.Auto", false)
+					if n > 1 then
+						target:SetPrefs("Comp.Interactive.Proxy.AutoScale", n)
+						target:SetPrefs("Comp.Interactive.Proxy.Auto", true)
+					end
+				]=],
+			},
+		},
+	},
+
+	-- Right-click menu of the playback bar: the submenus take the place of Fusion's own two entries
+	Menus
+	{
+		Target = "TimeView",
+
+		Replace "Proxy"
+		{
+			Sub "Proxy"
+			{
+				"ProxyDivider_Toggle{ Name = 'On' }",
+				"_",
+				"ProxyDivider_Set{ divider = 1, Name = '1' }",
+				"ProxyDivider_Set{ divider = 2, Name = '2' }",
+				"ProxyDivider_Set{ divider = 3, Name = '3' }",
+				"ProxyDivider_Set{ divider = 4, Name = '4' }",
+				"ProxyDivider_Set{ divider = 5, Name = '5' }",
+				"ProxyDivider_Set{ divider = 8, Name = '8' }",
+				"ProxyDivider_Set{ divider = 10, Name = '10' }",
+				"ProxyDivider_Set{ divider = 15, Name = '15' }",
+				"ProxyDivider_Set{ divider = 16, Name = '16' }",
+				"ProxyDivider_Set{ divider = 20, Name = '20' }",
+				"ProxyDivider_Set{ divider = 25, Name = '25' }",
+				"ProxyDivider_Set{ divider = 30, Name = '30' }",
+			},
+		},
+	},
+
+	Menus
+	{
+		Target = "TimeView",
+
+		Replace "Auto Proxy"
+		{
+			Sub "Auto Proxy"
+			{
+				"ProxyDivider_AutoToggle{ Name = 'On' }",
+				"_",
+				"ProxyDivider_AutoSet{ divider = 1, Name = '1' }",
+				"ProxyDivider_AutoSet{ divider = 2, Name = '2' }",
+				"ProxyDivider_AutoSet{ divider = 3, Name = '3' }",
+				"ProxyDivider_AutoSet{ divider = 4, Name = '4' }",
+				"ProxyDivider_AutoSet{ divider = 5, Name = '5' }",
+				"ProxyDivider_AutoSet{ divider = 8, Name = '8' }",
+				"ProxyDivider_AutoSet{ divider = 10, Name = '10' }",
+				"ProxyDivider_AutoSet{ divider = 15, Name = '15' }",
+				"ProxyDivider_AutoSet{ divider = 16, Name = '16' }",
+				"ProxyDivider_AutoSet{ divider = 20, Name = '20' }",
+				"ProxyDivider_AutoSet{ divider = 25, Name = '25' }",
+				"ProxyDivider_AutoSet{ divider = 30, Name = '30' }",
+			},
+		},
+	},
+}

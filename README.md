@@ -2,7 +2,7 @@
 
 <sub>by vizion1y - coded with Claude</sub>
 
-Fuses, scripts and node defaults for Fusion.
+Fuses, scripts, menus and node defaults for Fusion.
 
 ## Download
 
@@ -19,7 +19,8 @@ Fuses, scripts and node defaults for Fusion.
 | [Normalize Splines](#normalize-splines) | Shows curves with different ranges on the same scale | [Normalize-Splines.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Normalize-Splines.zip) |
 | [Text to Shape](#text-to-shape) | Turns Text+ and sText into editable shapes | [Text-to-Shape.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Text-to-Shape.zip) |
 | [Tether](#tether) | Links nodes so you can select and animate them together | [Tether.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Tether.zip) |
-| [Spline Presets](#spline-presets) | Easing presets in the Spline panel (Windows, Resolve Studio) | [Spline-Presets.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Spline-Presets.zip) |
+| [Spline Presets](#spline-presets) | Easing presets in Fusion's Spline panel and on the Edit page (Windows, Resolve Studio, beta) | [Spline-Presets.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Spline-Presets.zip) |
+| [Proxy Divider](#proxy-divider) | Pick how much Proxy and Auto Proxy lower the viewer resolution | [Proxy-Divider.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Proxy-Divider.zip) |
 | [Fusion Live Save](#fusion-live-save) | Saves your Fusion changes by itself (Windows, Resolve Studio) | [Fusion-Live-Save.zip](https://github.com/vizion1y/fusion-tools/releases/download/downloads/Fusion-Live-Save.zip) |
 
 Want everything? [Download all tools](https://github.com/vizion1y/fusion-tools/archive/refs/heads/main.zip).
@@ -27,7 +28,7 @@ Want everything? [Download all tools](https://github.com/vizion1y/fusion-tools/a
 ## Install
 
 1. Unzip the download.
-2. Copy the folders inside it (such as `Scripts` or `Fuses`) into your Fusion folder. If asked, merge them with the ones already there.
+2. Copy the folders inside it (such as `Scripts`, `Fuses` or `Config`) into your Fusion folder. If asked, merge them with the ones already there.
 3. Restart Resolve.
 
 Your Fusion folder:
@@ -116,7 +117,18 @@ Tested in DaVinci Resolve Studio 21.1.1 on Windows. It's also written for Mac (O
 
 ## Spline Presets
 
-Puts easing presets as buttons into Fusion's Spline panel. Check a curve in the panel's list and click a preset: it eases the selected keyframes, or the part at the playhead when none are selected.
+Puts easing presets as buttons into Fusion's Spline panel and into the Keyframes panel of the Edit page. Both show the same presets.
+
+**In Fusion:** open the Spline panel, check a curve in its list and click a preset. It eases the selected keyframes, or the part at the playhead when none are selected.
+
+**On the Edit page:**
+1. Open the Keyframes panel and click the curve view icon at its top left.
+2. Click the icon with the four small curves in the panel's toolbar. The presets appear as a bar, and the same icon hides them again.
+3. Click a preset. It changes the selected keyframes, or with none selected every visible curve at the playhead. One undo takes it all back.
+
+For speed changes, turn on Retime Frame at the end of the panel's list, select its keyframes and click a preset. If it isn't in the list, choose Display All Parameters in the menu with the three dots.
+
+**In both places:**
 
 - **Shift+click** applies the inverse easing, so Ease in becomes Ease out.
 - **Plus** saves the curve of the selected keyframes as your own preset. Right-click your own presets to rename or remove them.
@@ -128,9 +140,29 @@ Puts easing presets as buttons into Fusion's Spline panel. Check a curve in the 
 
 This was called Preset Buttons before. If you have that version, close Resolve and delete `preset_buttons.py` and `preset-buttons.scriptlib` from `Scripts`. Your saved presets stay.
 
-The buttons sit [in the panel's list](https://github.com/user-attachments/assets/2ad5e261-42dc-4d5d-af56-c5aa4edeaea4). To put them [in the row below the curves](https://github.com/user-attachments/assets/f3081a2c-338e-4934-b996-866f2179310b) instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `spline_presets.py`, which you can also set by hand.
+In Fusion, the buttons sit [in the panel's list](https://github.com/user-attachments/assets/2ad5e261-42dc-4d5d-af56-c5aa4edeaea4). To put them [in the row below the curves](https://github.com/user-attachments/assets/f3081a2c-338e-4934-b996-866f2179310b) instead of Fusion's own buttons, type `presetsrow()` in the Console (Lua). Time and Value stay where they are. It switches right away and stays that way for the next starts; type it again to switch back. It changes `REPLACE_FUSION_ROW` at the top of `spline_presets.py`, which you can also set by hand.
 
-Windows and Resolve Studio only. It relies on undocumented parts of Fusion and has only been run in DaVinci Resolve Studio 21.1.1 on one PC, so save your work and try it in an empty project first, also after a Resolve update.
+The icon with the four small curves at the left end of that row hides the presets and brings them back, wherever they sit.
+
+This is a beta for Windows and Resolve Studio. It relies on undocumented parts of Resolve and has only been run on one PC: the Fusion buttons in 21.1.1 and 21.2.2, the Edit page part in 21.2.2. In other versions, the first click on the Edit page only tells you that it isn't tested there, and the next one tries it. Save your work and try it in an empty project first.
+
+Known limits on the Edit page:
+- Position or Center values that Resolve doesn't show as a curve can't be set.
+- If you clicked a title's curve in Fusion's own Spline panel, it can keep an old handle. The bar then undoes its change and tells you. Reopening the project helps.
+
+## Proxy Divider
+
+Lets you pick how much Proxy and Auto Proxy lower the viewer resolution, like the Prx and APrx buttons in Fusion Studio. Right-click the playback bar on the Fusion page: **Proxy** and **Auto Proxy** become submenus with **On** and the dividers from 1 to 30.
+
+- Picking a divider switches that proxy on. A divider of 1 switches it off.
+- Proxy works all the time, Auto Proxy only while you're changing something. Each has its own divider.
+- The dividers belong to the open comp, so pick them again in other comps.
+
+It's one file, `Proxy Divider.fu`, and it goes into `Config`. When you delete it and restart Resolve, Fusion's own entries are back.
+
+Tested in DaVinci Resolve Studio 21.1.1 on Windows, with Resolve in English. Not tested yet:
+- The free version of Resolve, Mac and Linux.
+- Resolve in other languages. It finds the two entries by their English names, so the submenus may not show up there.
 
 ## Fusion Live Save
 
